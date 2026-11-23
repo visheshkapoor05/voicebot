@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Local Voicebot</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header class="app-header">
+  <h1>Local Voicebot</h1>
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="conversation">Conversation Bot</button>
+    <button class="tab-btn" data-tab="announcement">Announcement Bot</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ===================== TAB 1: CONVERSATION BOT ===================== -->
+  <section id="tab-conversation" class="tab-panel active">
+    <div class="setup-panel" id="setup-panel">
+      <h2>Set up the bot</h2>
+      <label for="system-prompt">What is this bot for?</label>
+      <textarea id="system-prompt" rows="4" placeholder="e.g. You are a customer support assistant for an online electronics store. Help callers with order status, returns, and product questions. Keep replies short and natural, suitable for speaking aloud.">You are a friendly voice assistant speaking with the user out loud. Keep every reply to one or two short sentences, since it will be read aloud. Do not use lists, markdown, emojis, or any text that is awkward to speak.</textarea>
+
+      <label>Architecture</label>
+      <div class="radio-row">
+        <label class="radio-option">
+          <input type="radio" name="bot-mode" value="pipeline" checked />
+          Pipeline (STT → LLM → TTS, pick Sarvam/Gemini per stage)
+        </label>
+        <label class="radio-option">
+          <input type="radio" name="bot-mode" value="live" />
+          Gemini Live (single audio-to-audio model, lowest latency)
+        </label>
+      </div>
+
+      <div id="pipeline-options">
+        <label>Transport</label>
+        <div class="radio-row">
+          <label class="radio-option">
+            <input type="radio" name="pipeline-transport" value="rest" checked />
+            REST — record each utterance, then send (~3.9s/turn)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="pipeline-transport" value="stream" />
+            Realtime streaming — Sarvam WebSocket STT + pipelined LLM→TTS
+            (bulbul v4 flash, streamed sentence-by-sentence), ~1.3-2.2s/turn
+          </label>
+        </div>
+        <p class="hint">
+          The LLM→TTS pipelining only kicks in when TTS is set to Sarvam below
+          -- Gemini TTS has no streaming WebSocket, so it falls back to one
+          non-streaming call per turn even with streaming transport selected.
+        </p>
+
+        <div id="call-where-row" class="hidden">
+          <label>Where should the call happen?</label>
+          <div class="radio-row">
+            <label class="radio-option">
+              <input type="radio" name="call-where" value="browser" checked />
+              This browser -- talk through this computer's microphone and speakers
+            </label>
+            <label class="radio-option">
+              <input type="radio" name="call-where" value="phone" />
+              A phone call -- the bot rings a phone (through Asterisk) and talks to whoever
+              answers. Same bot and the same settings as below; the button becomes "Call phone".
+            </label>
+          </div>
+          <div id="phone-fields" class="hidden">
+            <label for="phone-dial">Who to call (an Asterisk dial string)</label>
+            <input type="text" id="phone-dial" value="PJSIP/iphone" />
+            <button type="button" id="phone-check-btn" class="secondary-btn">Check phone</button>
+            <span id="phone-check-result" class="hint"></span>
+            <div class="hint" style="margin-top:10px">
+              <button type="button" id="phone-incoming-save-btn" class="secondary-btn">Use these settings for incoming calls</button>
+              <span id="phone-incoming-result"></span>
+              <br />When someone calls the bot (extension 700 from the phone app, later the carrier's SIP trunk),
+              it answers with the prompt and options chosen on this page when you press this button. In the
+              prompt, <code>{{name}}</code>, <code>{{callerno}}</code>, <code>{{did}}</code> and
+              <code>{{ucid}}</code> are replaced with that call's details. Calls and their notes are logged in
+              <code>call_logs/incoming_calls.jsonl</code>.
+            </div>
+            <p class="hint">
+              <code>PJSIP/iphone</code> is the phone app registered by
+              <code>deploy/asterisk/setup_softphone.sh</code> (keep the app open on screen).
+              For a real number through a SIP trunk the string is
+              <code>PJSIP/&lt;number&gt;@&lt;trunk-name&gt;</code>. The call opens with the person's
+              "hello"; if they say nothing for 1.5 s the bot opens the conversation itself.
+              Gemini Live and Speechify (MP3) voices can't be used on a phone call yet; the
+              Natural-interruption, filler, headset-voice, ambience and speech options below all work.
+            </p>
+          </div>
+        </div>
+
+        <div id="stt-provider-row" class="hidden">
+          <label>Which realtime STT should the bot use?</label>
+          <div class="radio-row">
+            <label class="radio-option">
+              <input type="radio" name="stt-provider" value="sarvam" checked />
+              Sarvam (saaras:v3-realtime)
+            </label>
+            <label class="radio-option">
+              <input type="radio" name="stt-provider" value="deepgram" />
+              Deepgram Nova-3 Multilingual (needs DEEPGRAM_API_KEY; wired per
+              Deepgram's docs but not live-verified in this app yet)
+            </label>
+            <label class="radio-option">
+              <input type="radio" name="stt-provider" value="gnani" />
+              Gnani Prisma (confirmed live -- cheapest of the three at
+              ₹0.45/min vs Sarvam's ₹0.49 and Deepgram's ₹0.87)
+            </label>
+            <label class="radio-option">
+              <input type="radio" name="stt-provider" value="elevenlabs" />
+              ElevenLabs Scribe (realtime, Hindi; needs ELEVENLABS_API_KEY.
+              Confirmed live 2026-11-20: ends the turn itself ~0.5 s after you
+              stop, vs ~0.4 s for Sarvam; ₹0.35/min, cheaper than Sarvam's ₹0.49)
+            </label>
+          </div>
+          <p class="hint">STT provider choice only applies to Realtime streaming transport -- REST always uses Sarvam's batch STT.</p>
+          <label class="radio-option">
+            <input type="checkbox" id="speculative-llm-toggle" />
+            Speculative execution (experimental, Sarvam STT only) -- start the
+            LLM+TTS reply from Sarvam's interim transcript.partial text as
+            soon as speech ends, instead of waiting ~250ms for
+            transcript.final. Nothing reaches you unless the interim text
+            turns out to match the real final transcript exactly (confirmed
+            live: it often doesn't) -- a wrong guess just falls back to the
+            normal, non-speculative turn with no downside beyond one wasted
+            API call. See README for how this is made safe.
+          </label>
+          <label class="radio-option">
+            <input type="checkbox" id="mic-gate-toggle" checked />
+            Send the mic only while you're talking (Sarvam STT only) -- Sarvam
+            bills all audio it receives, including silence and the time the
+            bot is speaking, so this cuts STT cost by about 65%. If the start
+            of your sentences get cut off, turn it off here.
+          </label>
+        </div>
+
+        <label>Which LLM should the bot use?</label>
+        <div class="radio-row">
+          <label class="radio-option">
+            <input type="radio" name="llm-provider" value="sarvam" />
+            Sarvam (sarvam-105b-conversations)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="llm-provider" value="gemini" checked />
+            Gemini 3.1 Flash-Lite
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="llm-provider" value="gemma4" />
+            Gemma 4 31B (via Sarvam -- first sentence in ~265ms vs Gemini's
+            ~820ms, same LLM cost per turn, shorter replies; Gemini takes over
+            automatically if Sarvam rate-limits it or it stalls)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="llm-provider" value="groq_maverick" />
+            Groq -- Llama 4 Maverick (needs GROQ_API_KEY; Groq deprecated this
+            model 2026-03-09 in favor of gpt-oss-120b, may 4xx on a pay-as-you-go key)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="llm-provider" value="groq_llama31" />
+            Groq -- Llama 3.1 8B (needs GROQ_API_KEY; Groq moved this model to
+            Enterprise/"Contact Sales" pricing, may 4xx on a pay-as-you-go key)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="llm-provider" value="gnani_evon" />
+            Gnani Evon v3.3 30B MoE (needs GNANI_EVON_BASE_URL pointed at your
+            own self-hosted server -- Evon has no hosted API, open weights only)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="llm-provider" value="cerebras_gptoss" />
+            Cerebras -- gpt-oss-120b (needs CEREBRAS_API_KEY; wafer-scale chips,
+            fastest tokens/sec of any provider here -- see README for numbers)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="llm-provider" value="cerebras_qwen" />
+            Cerebras -- Qwen-3.8 27B (needs CEREBRAS_API_KEY; same hardware,
+            smaller model)
+          </label>
+        </div>
+
+        <label>Which TTS should the bot use?</label>
+        <div class="radio-row">
+          <label class="radio-option">
+            <input type="radio" name="tts-provider" value="sarvam" checked />
+            Sarvam (Bulbul v4 Flash — streams over WebSocket when transport
+            above is "Realtime streaming")
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="tts-provider" value="gemini" />
+            Gemini (3.8 Flash-Lite TTS)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="tts-provider" value="gnani" />
+            Gnani (Timbre v2.5 -- streams over WebSocket when transport above
+            is "Realtime streaming", confirmed live; ₹2.70/1,000 chars,
+            pricier than Sarvam right now)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="tts-provider" value="speechify" />
+            Speechify (Simba 3.0 or 3.5, pick below -- streams over chunked
+            HTTP when transport above is "Realtime streaming", confirmed
+            live 2026-11-04. Not raw PCM like Sarvam/Gnani -- each sentence
+            arrives as one complete MP3, played back-to-back. ~₹0.95/1,000
+            chars until 2026-11-21, ~₹1.90/1,000 chars after -- cheaper than
+            Sarvam's standard rate either way, but needs SPEECHIFY_API_KEY)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="tts-provider" value="fonada" />
+            Fonada Klone V2 Flash (voice-clone TTS, India-hosted -- streams
+            over WebSocket when transport above is "Realtime streaming",
+            confirmed live 2026-11-05. Raw PCM16 24kHz like Sarvam/Gnani, no
+            MP3 workaround needed. Cheapest of all 5: ₹0.60/1,000 chars, flat,
+            no announced future change. Needs a `share_id` from Fonada's
+            Voice Arena catalog, not a normal voice picker -- paste one below)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="tts-provider" value="elevenlabs" />
+            ElevenLabs Flash v2.5 (Hindi; one streamed request per sentence,
+            raw 24 kHz PCM like Sarvam; first audio ~0.2-0.3 s. ₹3.80 per
+            1,000 chars, about 1.9x Bulbul. Needs ELEVENLABS_API_KEY; the Tara
+            voices need a paid ElevenLabs plan, which this account now has)
+          </label>
+        </div>
+
+        <label for="pipeline-tts-voice-sarvam" id="pipeline-tts-voice-sarvam-label">Sarvam speaker</label>
+        <select id="pipeline-tts-voice-sarvam">
+          <option value="shubh_enhi_ads" selected>Shubh (male, Hindi-English, ads)</option>
+          <option value="shubh_enhi_companion">Shubh (male, Hindi-English, companion)</option>
+          <option value="simran_enhi_customer">Simran (female, Hindi-English, customer)</option>
+          <option value="simran_enhi_companion">Simran (female, Hindi-English, companion)</option>
+          <option value="ishita_enhi_customer">Ishita (female, Hindi-English, customer)</option>
+          <option value="aayan_hi_conversational">Aayan (male, Hindi, conversational)</option>
+          <option value="kavya_hi_conversational">Kavya (female, Hindi, conversational)</option>
+          <option value="ritu_hi_conversation">Ritu (female, Hindi, conversational)</option>
+        </select>
+
+        <label for="pipeline-tts-voice-gemini" id="pipeline-tts-voice-gemini-label" class="hidden">Gemini voice</label>
+        <select id="pipeline-tts-voice-gemini" class="hidden">
+          <option value="Kore" selected>Kore</option>
+          <option value="Zephyr">Zephyr</option>
+          <option value="Puck">Puck</option>
+          <option value="Charon">Charon</option>
+          <option value="Fenrir">Fenrir</option>
+          <option value="Leda">Leda</option>
+          <option value="Orus">Orus</option>
+          <option value="Aoede">Aoede</option>
+          <option value="Callirrhoe">Callirrhoe</option>
+          <option value="Autonoe">Autonoe</option>
+          <option value="Enceladus">Enceladus</option>
+          <option value="Iapetus">Iapetus</option>
+          <option value="Umbriel">Umbriel</option>
+          <option value="Algieba">Algieba</option>
+          <option value="Despina">Despina</option>
+          <option value="Erinome">Erinome</option>
+          <option value="Algenib">Algenib</option>
+          <option value="Rasalgethi">Rasalgethi</option>
+          <option value="Laomedeia">Laomedeia</option>
+          <option value="Achernar">Achernar</option>
+          <option value="Alnilam">Alnilam</option>
+          <option value="Schedar">Schedar</option>
+          <option value="Gacrux">Gacrux</option>
+          <option value="Pulcherrima">Pulcherrima</option>
+          <option value="Achird">Achird</option>
+          <option value="Zubenelgenubi">Zubenelgenubi</option>
+          <option value="Vindemiatrix">Vindemiatrix</option>
+          <option value="Sadachbia">Sadachbia</option>
+          <option value="Sadaltager">Sadaltager</option>
+          <option value="Sulafat">Sulafat</option>
+        </select>
+
+        <label for="pipeline-tts-voice-gnani" id="pipeline-tts-voice-gnani-label" class="hidden">Gnani voice</label>
+        <select id="pipeline-tts-voice-gnani" class="hidden">
+          <option value="Poorvi" selected>Poorvi (female, Hinglish, conversational)</option>
+          <option value="Bhavna">Bhavna (female, Hindi, friendly)</option>
+          <option value="Hemraj">Hemraj (male, Hindi, confident/authoritative)</option>
+          <option value="Vikrant">Vikrant (male, Hindi, conversational)</option>
+          <option value="Nalini">Nalini (female, Hindi, friendly)</option>
+          <option value="Jalaj">Jalaj (male, Hindi, expressive/energetic)</option>
+          <option value="Urmila">Urmila (female, Hindi, professional)</option>
+          <option value="Omkar">Omkar (male, Hindi, confident/authoritative)</option>
+          <option value="Jwala">Jwala (female, Hindi, friendly)</option>
+          <option value="Roopesh">Roopesh (male, Hindi, professional)</option>
+        </select>
+
+        <label for="pipeline-tts-model-speechify" id="pipeline-tts-model-speechify-label" class="hidden">Speechify model</label>
+        <select id="pipeline-tts-model-speechify" class="hidden">
+          <option value="simba-3.5" selected>Simba 3.5 (streaming-native, 48 languages)</option>
+          <option value="simba-3.0">Simba 3.0 (streaming-native, multilingual)</option>
+        </select>
+
+        <label for="pipeline-tts-voice-speechify" id="pipeline-tts-voice-speechify-label" class="hidden">Speechify voice</label>
+        <select id="pipeline-tts-voice-speechify" class="hidden">
+          <!-- All 42 voices confirmed live (GET /v1/voices) to support
+               hi-IN on both simba-3.0 and simba-3.5 -- not a curated
+               subset, this is the full Hindi catalog. -->
+          <option value="aadi" selected>Aadi (male, Hindi)</option>
+          <option value="abhay">Abhay (male, Hindi)</option>
+          <option value="aditya">Aditya (male, Hindi)</option>
+          <option value="alok">Alok (male, Hindi)</option>
+          <option value="anup">Anup (male, Hindi)</option>
+          <option value="deepak">Deepak (male, Hindi)</option>
+          <option value="divya">Divya (female, Hindi)</option>
+          <option value="hemant">Hemant (male, Hindi)</option>
+          <option value="himi">Himi (male, Hindi)</option>
+          <option value="ishaan">Ishaan (male, Hindi)</option>
+          <option value="ishita">Ishita (female, Hindi)</option>
+          <option value="jyoti">Jyoti (female, Hindi)</option>
+          <option value="kathan">Kathan (male, Hindi)</option>
+          <option value="kiran">Kiran (female, Hindi)</option>
+          <option value="komal">Komal (female, Hindi)</option>
+          <option value="meera">Meera (female, Hindi)</option>
+          <option value="mihika">Mihika (female, Hindi)</option>
+          <option value="mihir">Mihir (male, Hindi)</option>
+          <option value="milind">Milind (male, Hindi)</option>
+          <option value="naresh">Naresh (male, Hindi)</option>
+          <option value="navit">Navit (male, Hindi)</option>
+          <option value="neha">Neha (female, Hindi)</option>
+          <option value="pooja">Pooja (female, Hindi)</option>
+          <option value="pranav">Pranav (male, Hindi)</option>
+          <option value="priya">Priya (female, Hindi)</option>
+          <option value="riya">Riya (female, Hindi)</option>
+          <option value="rohan">Rohan (male, Hindi)</option>
+          <option value="rupal">Rupal (female, Hindi)</option>
+          <option value="sachin">Sachin (male, Hindi)</option>
+          <option value="sajid">Sajid (male, Hindi)</option>
+          <option value="sakshi">Sakshi (female, Hindi)</option>
+          <option value="samarth">Samarth (male, Hindi)</option>
+          <option value="sameer">Sameer (male, Hindi)</option>
+          <option value="sanya">Sanya (female, Hindi)</option>
+          <option value="shlok">Shlok (male, Hindi)</option>
+          <option value="suman">Suman (female, Hindi)</option>
+          <option value="suraj">Suraj (male, Hindi)</option>
+          <option value="suresh">Suresh (male, Hindi)</option>
+          <option value="swati">Swati (female, Hindi)</option>
+          <option value="tanvi">Tanvi (female, Hindi)</option>
+          <option value="varun">Varun (male, Hindi)</option>
+          <option value="vyom">Vyom (male, Hindi)</option>
+        </select>
+
+        <label for="pipeline-tts-voice-fonada" id="pipeline-tts-voice-fonada-label" class="hidden">
+          Fonada share_id (Voice Arena voice -- there's no public catalog API
+          to list these, so paste your own 8-character share_id from
+          fonadalabs.ai's Voice Arena if you have one; default is the one
+          confirmed working live)
+        </label>
+        <input type="text" id="pipeline-tts-voice-fonada" class="hidden" value="0S4sYOHe" />
+
+        <label for="pipeline-tts-voice-elevenlabs" id="pipeline-tts-voice-elevenlabs-label" class="hidden">ElevenLabs voice</label>
+        <select id="pipeline-tts-voice-elevenlabs" class="hidden">
+          <option value="" selected>Server default (ELEVENLABS_VOICE_ID in .env: Tara, Warm and Responsive)</option>
+          <option value="EXAVITQu4vr4xnSDxMaL">Sarah (premade)</option>
+          <option value="hpp4J3VqNfWAUOO0d1Us">Bella (premade)</option>
+          <option value="3ASzHLgF5ivYU8p8b79n">Tara – Warm, Responsive AI Assistant</option>
+          <option value="0c7l9Fb7faXcnYj2TAQG">Tara – Quick-Resolve Customer Care</option>
+          <option value="NYlwgKQbTM74xpk4naVh">Tara – Numbers Trained Customer Care</option>
+          <option value="ni6cdqyS9wBvic5LPA7M">Tara – Warm and Aggressive</option>
+        </select>
+
+        <label class="radio-option">
+          <input type="checkbox" id="filler-sounds-toggle" />
+          Filler sounds (experimental) -- alternates "जी" and "हाँ जी"
+          (never the same one twice in a row, voice picked below): a
+          quieter one (70% volume) every ~2s you keep talking
+          continuously, plus a full-volume one ~1.2s after your mic
+          finally goes quiet. Always lets a playing clip finish cleanly
+          rather than cutting it off when the bot's real reply starts,
+          like a human
+          backchanneling on a call. Doesn't reduce latency, just masks the
+          dead air. Fully separate from the mic/STT pipeline and the call
+          recording -- turn it off here any time if it doesn't feel right.
+        </label>
+        <div class="radio-row hidden" id="filler-voice-row">
+          <label class="radio-option">
+            <input type="radio" name="filler-voice" value="gnani" checked />
+            Nalini (Gnani Timbre) -- the original, shorter clips (~0.6-0.8s)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="filler-voice" value="fonada" />
+            Raj (Fonada Klone V2 Flash, share_id 0S4sYOHe) -- noticeably
+            longer clips (~1.0-1.2s) for the same two words
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="filler-voice" value="sarvam-companion" />
+            Simran -- companion tone (Sarvam Bulbul v4 Flash, speaker
+            simran_enhi_companion, pace/temperature turned down so it reads
+            as a listening "ji" rather than an excited one)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="filler-voice" value="sarvam-customer" />
+            Simran -- customer tone (Sarvam Bulbul v4 Flash, speaker
+            simran_enhi_customer, same toned-down pace/temperature)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="filler-voice" value="elevenlabs" />
+            Tara (ElevenLabs Flash v2.5, "Warm, Responsive AI Assistant"; made with
+            generate_filler_sounds.py elevenlabs from the voice in ELEVENLABS_VOICE_ID)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="filler-voice" value="speechify" />
+            Pooja (Speechify Simba 3.5, voice_id "pooja") -- MP3, not WAV
+            like the other three, and not fade-trimmed (no MP3 decoder on
+            this machine), so worth a listen for a click/cutoff at the
+            start or end
+          </label>
+        </div>
+
+        <label>Make it sound more human (Realtime streaming only)</label>
+        <label class="radio-option">
+          <input type="checkbox" id="natural-interrupt-toggle" />
+          Natural interruptions -- when you talk over the bot it doesn't stop
+          dead mid-syllable: it finishes a word or two (~0.45s) while its
+          volume and pitch drop, the way a person trails off when cut in on.
+        </label>
+        <label class="radio-option">
+          <input type="checkbox" id="casual-speech-toggle" />
+          Casual speech -- small spoken-Hindi imperfections ("बोल रही हूँ" can
+          become "बोल री हूँ"), everyday words instead of formal ones ("कृपया" to
+          "प्लीज़", "धन्यवाद" to "थैंक यू"), and the odd "तो" at the start of a
+          sentence. Only what's spoken changes; the transcript and the bot's
+          memory keep the original text.
+        </label>
+        <label class="radio-option">
+          <input type="checkbox" id="english-numbers-toggle" />
+          Speak numbers in English -- "7529866850" is read as "seven five two,
+          nine eight, double six eight, five zero" (how people dictate it),
+          "20%" as "twenty percent", "31 दिसंबर, 2026" as "thirty-first December
+          twenty twenty-six". Also stops Fonada garbling raw digits.
+        </label>
+
+        <label>Call handling (Realtime streaming only)</label>
+        <label class="radio-option">
+          <input type="checkbox" id="callback-booking-toggle" />
+          Callback booking -- if the customer is busy or says "call later", the
+          bot doesn't push the offer: it agrees a specific time ("6 बजे ठीक
+          रहेगा?"), confirms it once and says bye. When the call ends, call notes
+          (outcome, callback time, remarks) appear in the report and are saved
+          to call_notes/notes.jsonl.
+        </label>
+        <label class="radio-option">
+          <input type="checkbox" id="off-topic-toggle" />
+          Off-topic questions -- weather, cricket and the like: the first time a
+          witty one-liner that steers back to the offer ("मौसम का तो पता नहीं, पर
+          ये ऑफर मूड ज़रूर अच्छा कर देगा!"); after that short, varied replies
+          ("सॉरी, इसमें मैं हेल्प नहीं कर पाऊँगी") instead of re-pitching the offer
+          every time, which sounds robotic.
+        </label>
+
+        <label class="radio-option">
+          <input type="checkbox" id="voice-tone-toggle" />
+          Headset voice -- the bot sounds like an agent on a call-centre
+          headset instead of a studio recording: bass and treble cut, a little
+          muffled, same loudness. Applies to the filler "ji"/"hanji" too, and
+          to the downloaded call recording (Sarvam, Gnani and Fonada voices).
+        </label>
+        <div class="radio-row hidden" id="voice-tone-row">
+          <label class="radio-option">
+            <input type="radio" name="voice-tone" value="headset" checked />
+            Light -- headset mic, a little dull (recommended)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="voice-tone" value="call-centre" />
+            Medium -- call-centre headset over a phone line (300-3400 Hz)
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="voice-tone" value="old-phone" />
+            Strong -- cheap handset, narrow and boxy
+          </label>
+        </div>
+
+        <label>Background ambience (Pipeline mode)</label>
+        <label class="radio-option">
+          <input type="checkbox" id="ambience-toggle" />
+          Office / call-centre background -- a subtle, constant room sound
+          (air-con hum, distant colleagues on their own calls, keyboards) from
+          the start of the call to the end, under the bot's voice. The voices
+          are deliberately unintelligible. Not in the exported call recording.
+          With laptop speakers, keep it low or use headphones so the mic
+          doesn't pick it up.
+        </label>
+        <div class="radio-row hidden" id="ambience-row">
+          <label class="radio-option">
+            <input type="radio" name="ambience-sound" value="quiet-office" />
+            Quiet office -- AC hum, a couple of people typing, faint murmur
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="ambience-sound" value="call-centre" checked />
+            Call centre -- steady murmur of agents on calls, keyboards, a distant phone
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="ambience-sound" value="busy-floor" />
+            Busy floor -- a packed support floor, denser chatter
+          </label>
+        </div>
+        <div class="hidden" id="ambience-volume-row">
+          <label for="ambience-volume">Ambience level: <span id="ambience-volume-value">65</span>
+            (0 = off, 100 = louder than the bot; can be changed during the call)</label>
+          <input type="range" id="ambience-volume" min="0" max="100" step="1" value="65" />
+        </div>
+      </div>
+
+      <div id="live-options" class="hidden">
+        <label for="live-voice">Gemini Live voice</label>
+        <select id="live-voice">
+          <option value="Kore" selected>Kore</option>
+          <option value="Zephyr">Zephyr</option>
+          <option value="Puck">Puck</option>
+          <option value="Charon">Charon</option>
+          <option value="Fenrir">Fenrir</option>
+          <option value="Leda">Leda</option>
+          <option value="Orus">Orus</option>
+          <option value="Aoede">Aoede</option>
+          <option value="Callirrhoe">Callirrhoe</option>
+          <option value="Autonoe">Autonoe</option>
+          <option value="Enceladus">Enceladus</option>
+          <option value="Iapetus">Iapetus</option>
+          <option value="Umbriel">Umbriel</option>
+          <option value="Algieba">Algieba</option>
+          <option value="Despina">Despina</option>
+          <option value="Erinome">Erinome</option>
+          <option value="Algenib">Algenib</option>
+          <option value="Rasalgethi">Rasalgethi</option>
+          <option value="Laomedeia">Laomedeia</option>
+          <option value="Achernar">Achernar</option>
+          <option value="Alnilam">Alnilam</option>
+          <option value="Schedar">Schedar</option>
+          <option value="Gacrux">Gacrux</option>
+          <option value="Pulcherrima">Pulcherrima</option>
+          <option value="Achird">Achird</option>
+          <option value="Zubenelgenubi">Zubenelgenubi</option>
+          <option value="Vindemiatrix">Vindemiatrix</option>
+          <option value="Sadachbia">Sadachbia</option>
+          <option value="Sadaltager">Sadaltager</option>
+          <option value="Sulafat">Sulafat</option>
+        </select>
+
+        <label>Session strategy</label>
+        <div class="radio-row">
+          <label class="radio-option">
+            <input type="radio" name="live-strategy" value="continuous" checked />
+            Continuous — fastest (~230ms), cost compounds with call length
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="live-strategy" value="fresh_per_turn" />
+            Fresh session per turn — ~31% cheaper, ~1.1s per turn (reconnects each turn)
+          </label>
+        </div>
+      </div>
+
+      <button id="start-btn" class="primary-btn">Start Conversation</button>
+      <p id="setup-error" class="error-text"></p>
+    </div>
+
+    <div class="live-panel hidden" id="live-panel">
+      <div class="status-row">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">Listening…</span>
+        <button id="stop-btn" class="secondary-btn">Stop Conversation</button>
+      </div>
+
+      <div class="totals-bar" id="totals-bar">
+        <div><span class="totals-label">Total cost</span><span id="total-cost">₹0.00000</span></div>
+        <div><span class="totals-label">Total latency</span><span id="total-latency">0 ms</span></div>
+        <div><span class="totals-label">Turns</span><span id="total-turns">0</span></div>
+      </div>
+
+      <div class="transcript-log" id="transcript-log"></div>
+    </div>
+
+    <div class="report-panel hidden" id="report-panel">
+      <div class="status-row">
+        <span>Call ended — full report below</span>
+        <button id="download-report-btn" class="secondary-btn">Download Excel Report</button>
+        <button id="download-audio-btn" class="secondary-btn">Download Full Call Audio</button>
+        <button id="new-call-btn" class="secondary-btn">Start New Call</button>
+      </div>
+      <div id="call-notes" class="hidden"></div>
+      <div id="report-table-container"></div>
+    </div>
+  </section>
+
+  <!-- ===================== TAB 2: ANNOUNCEMENT BOT ===================== -->
+  <section id="tab-announcement" class="tab-panel">
+    <h2>Script → Audio</h2>
+    <p class="hint">Paste the offer script below. It's converted to speech so you can play or download it.</p>
+    <textarea id="announcement-script" rows="6" placeholder="e.g. Namaste! Hum aapke liye ek khaas offer leke aaye hain. Aapke agle purchase par 20% ki chhoot milegi..."></textarea>
+
+    <label>Which TTS should generate the audio?</label>
+    <div class="radio-row">
+      <label class="radio-option">
+        <input type="radio" name="announcement-tts-provider" value="sarvam" checked />
+        Sarvam (Bulbul v4 Flash)
+      </label>
+      <label class="radio-option">
+        <input type="radio" name="announcement-tts-provider" value="gemini" />
+        Gemini (3.8 Flash-Lite TTS)
+      </label>
+      <label class="radio-option">
+        <input type="radio" name="announcement-tts-provider" value="gnani" />
+        Gnani (Timbre v2.5)
+      </label>
+      <label class="radio-option">
+        <input type="radio" name="announcement-tts-provider" value="elevenlabs" />
+        ElevenLabs (Flash v2.5; needs ELEVENLABS_API_KEY)
+      </label>
+    </div>
+
+    <label for="announcement-tts-voice-sarvam" id="announcement-tts-voice-sarvam-label">Sarvam speaker</label>
+    <select id="announcement-tts-voice-sarvam">
+      <option value="shubh_enhi_ads" selected>Shubh (male, Hindi-English, ads)</option>
+      <option value="shubh_enhi_companion">Shubh (male, Hindi-English, companion)</option>
+      <option value="simran_enhi_customer">Simran (female, Hindi-English, customer)</option>
+      <option value="simran_enhi_companion">Simran (female, Hindi-English, companion)</option>
+      <option value="ishita_enhi_customer">Ishita (female, Hindi-English, customer)</option>
+      <option value="aayan_hi_conversational">Aayan (male, Hindi, conversational)</option>
+      <option value="kavya_hi_conversational">Kavya (female, Hindi, conversational)</option>
+      <option value="ritu_hi_conversation">Ritu (female, Hindi, conversational)</option>
+    </select>
+
+    <label for="announcement-tts-voice-elevenlabs" id="announcement-tts-voice-elevenlabs-label" class="hidden">ElevenLabs voice</label>
+    <select id="announcement-tts-voice-elevenlabs" class="hidden">
+      <option value="" selected>Server default (ELEVENLABS_VOICE_ID in .env: Tara, Warm and Responsive)</option>
+          <option value="EXAVITQu4vr4xnSDxMaL">Sarah (premade)</option>
+          <option value="hpp4J3VqNfWAUOO0d1Us">Bella (premade)</option>
+          <option value="3ASzHLgF5ivYU8p8b79n">Tara – Warm, Responsive AI Assistant</option>
+          <option value="0c7l9Fb7faXcnYj2TAQG">Tara – Quick-Resolve Customer Care</option>
+          <option value="NYlwgKQbTM74xpk4naVh">Tara – Numbers Trained Customer Care</option>
+          <option value="ni6cdqyS9wBvic5LPA7M">Tara – Warm and Aggressive</option>
+    </select>
+
+    <label for="announcement-tts-voice-gemini" id="announcement-tts-voice-gemini-label" class="hidden">Gemini voice</label>
+    <select id="announcement-tts-voice-gemini" class="hidden">
+      <option value="Kore" selected>Kore</option>
+      <option value="Zephyr">Zephyr</option>
+      <option value="Puck">Puck</option>
+      <option value="Charon">Charon</option>
+      <option value="Fenrir">Fenrir</option>
+      <option value="Leda">Leda</option>
+      <option value="Orus">Orus</option>
+      <option value="Aoede">Aoede</option>
+      <option value="Callirrhoe">Callirrhoe</option>
+      <option value="Autonoe">Autonoe</option>
+      <option value="Enceladus">Enceladus</option>
+      <option value="Iapetus">Iapetus</option>
+      <option value="Umbriel">Umbriel</option>
+      <option value="Algieba">Algieba</option>
+      <option value="Despina">Despina</option>
+      <option value="Erinome">Erinome</option>
+      <option value="Algenib">Algenib</option>
+      <option value="Rasalgethi">Rasalgethi</option>
+      <option value="Laomedeia">Laomedeia</option>
+      <option value="Achernar">Achernar</option>
+      <option value="Alnilam">Alnilam</option>
+      <option value="Schedar">Schedar</option>
+      <option value="Gacrux">Gacrux</option>
+      <option value="Pulcherrima">Pulcherrima</option>
+      <option value="Achird">Achird</option>
+      <option value="Zubenelgenubi">Zubenelgenubi</option>
+      <option value="Vindemiatrix">Vindemiatrix</option>
+      <option value="Sadachbia">Sadachbia</option>
+      <option value="Sadaltager">Sadaltager</option>
+      <option value="Sulafat">Sulafat</option>
+    </select>
+
+    <label for="announcement-tts-voice-gnani" id="announcement-tts-voice-gnani-label" class="hidden">Gnani voice</label>
+    <select id="announcement-tts-voice-gnani" class="hidden">
+      <option value="Poorvi" selected>Poorvi (female, Hinglish, conversational)</option>
+      <option value="Bhavna">Bhavna (female, Hindi, friendly)</option>
+      <option value="Hemraj">Hemraj (male, Hindi, confident/authoritative)</option>
+      <option value="Vikrant">Vikrant (male, Hindi, conversational)</option>
+      <option value="Nalini">Nalini (female, Hindi, friendly)</option>
+      <option value="Jalaj">Jalaj (male, Hindi, expressive/energetic)</option>
+      <option value="Urmila">Urmila (female, Hindi, professional)</option>
+      <option value="Omkar">Omkar (male, Hindi, confident/authoritative)</option>
+      <option value="Jwala">Jwala (female, Hindi, friendly)</option>
+      <option value="Roopesh">Roopesh (male, Hindi, professional)</option>
+    </select>
+
+    <button id="generate-btn" class="primary-btn">Generate &amp; Play</button>
+    <p id="announcement-error" class="error-text"></p>
+
+    <div id="announcement-result" class="hidden">
+      <audio id="announcement-audio" controls></audio>
+      <div class="metrics-card" id="announcement-metrics"></div>
+    </div>
+  </section>
+</main>
+
+<script src="call-recorder.js"></script>
+<script src="live.js"></script>
+<script src="voice-tone.js"></script>
+<script src="pipeline-stream.js"></script>
+<script src="phone-call.js"></script>
+<script src="ambience.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

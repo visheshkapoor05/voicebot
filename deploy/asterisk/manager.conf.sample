@@ -1,0 +1,14 @@
+; Sample AMI (Asterisk Manager Interface) user for main.py's call origination.
+; Merge into /etc/asterisk/manager.conf, then `asterisk -rx "manager reload"`.
+; Pick your own secret; it must match AMI_SECRET in .env. AMI is bound to
+; localhost only -- do not expose port 5038 beyond this machine.
+
+[general]
+enabled = yes
+bindaddr = 127.0.0.1
+port = 5038
+
+[ai-agent]
+secret = change-me-to-a-strong-local-secret
+read = system,call,originate
+write = system,call,originate

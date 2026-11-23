@@ -1,0 +1,15 @@
+# Voicebot: web page, phone calls and incoming calls. Python 3.10+.
+fastapi
+uvicorn[standard]
+python-multipart
+python-dotenv
+requests
+httpx
+websockets
+numpy
+scipy
+google-genai
+openpyxl
+
+# audioop (G.711 phone audio) was removed from the standard library in Python 3.13
+audioop-lts; python_version >= "3.13"

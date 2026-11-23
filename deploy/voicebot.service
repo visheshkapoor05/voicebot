@@ -1,0 +1,24 @@
+# systemd unit for the voicebot server. Install on the server:
+#   sudo cp deploy/voicebot.service /etc/systemd/system/voicebot.service
+#   sudo nano /etc/systemd/system/voicebot.service      # set User and the two paths below
+#   sudo systemctl daemon-reload && sudo systemctl enable --now voicebot
+#   journalctl -u voicebot -f                           # logs
+#
+# Needs the project's .env and .venv in place first (bash run.sh setup).
+[Unit]
+Description=Voicebot (web page, phone and incoming calls)
+After=network-online.target asterisk.service
+Wants=network-online.target
+
+[Service]
+User=voicebot
+WorkingDirectory=/opt/voicebot
+# run.sh web = create/refresh .venv if needed, read PORT from .env, start uvicorn (no sudo, no Asterisk setup)
+ExecStart=/bin/bash /opt/voicebot/run.sh web
+Restart=on-failure
+RestartSec=5
+# Call logs, notes and recordings are written under WorkingDirectory
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

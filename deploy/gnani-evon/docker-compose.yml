@@ -1,0 +1,43 @@
+# Self-hosted Gnani Evon v3.3 (30B MoE), served as an OpenAI-compatible
+# endpoint for the voicebot's "gnani_evon" LLM option.
+#
+# This needs a REAL GPU -- Gnani's own docs list NVIDIA H100 80GB / H200 /
+# A100 as supported hardware. Run this on a rented cloud GPU instance (see
+# README.md in this folder), never on a laptop/CPU-only box -- it will
+# either OOM or be too slow to use as a voice bot.
+#
+# Flags are per Gnani's own published serving command
+# (huggingface.co/gnani/gnani-evon-v3.3-30B-A3B), trimmed for this app:
+# --served-model-name is set to match the voicebot's GNANI_EVON_MODEL
+# default exactly, so once this is up you only need to set
+# GNANI_EVON_BASE_URL in the project .env -- no other env var to change.
+
+services:
+  gnani-evon:
+    image: vllm/vllm-openai:latest  # pin to a specific tag (e.g. v0.12.0+) if `latest` ever stops supporting Evon's architecture
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - hf-cache:/root/.cache/huggingface  # persists the ~60GB+ weight download across container restarts
+    environment:
+      # Only needed if Gnani ever gates the repo -- it's public Apache 2.0
+      # as of this writing, so this can usually stay unset.
+      - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - "--model=gnani/gnani-evon-v3.3"
+      - "--served-model-name=gnani/evon-v3.3"
+      - "--trust-remote-code"        # required -- Evon ships custom modeling code, not a stock architecture
+      - "--max-model-len=8192"       # conversation.py only keeps the last 8 turns of history; shrunk way down from Gnani's 131072 default to leave GPU memory for throughput. Raise if you need longer context.
+      - "--reasoning-parser=nano_v3" # strips <think>...</think> into a separate field instead of leaving it in message.content -- without this the bot would speak its own reasoning out loud over TTS
+      - "--port=8000"
+
+volumes:
+  hf-cache:

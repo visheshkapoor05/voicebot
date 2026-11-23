@@ -1,0 +1,45 @@
+; Sample SIP trunk registration. Fill in your provider's values and merge
+; into /etc/asterisk/pjsip.conf (do not overwrite any existing config there),
+; then `asterisk -rx "pjsip reload"`.
+;
+; Replace every <PLACEHOLDER> below with the values from your SIP trunk
+; provider's account page.
+
+[trunk-transport]
+type=transport
+protocol=udp
+bind=0.0.0.0
+
+[mytrunk]
+type=registration
+transport=trunk-transport
+outbound_auth=mytrunk-auth
+server_uri=sip:<SIP_PROVIDER_HOST>
+client_uri=sip:<SIP_USERNAME>@<SIP_PROVIDER_HOST>
+retry_interval=60
+
+[mytrunk-auth]
+type=auth
+auth_type=userpass
+username=<SIP_USERNAME>
+password=<SIP_PASSWORD>
+
+[mytrunk-aor]
+type=aor
+contact=sip:<SIP_PROVIDER_HOST>
+
+[mytrunk]
+type=endpoint
+transport=trunk-transport
+context=ai-agent-outbound
+disallow=all
+allow=ulaw
+allow=alaw
+outbound_auth=mytrunk-auth
+aors=mytrunk-aor
+from_user=<SIP_USERNAME>
+
+[mytrunk]
+type=identify
+endpoint=mytrunk
+match=<SIP_PROVIDER_HOST>

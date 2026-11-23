@@ -1,0 +1,78 @@
+; Phone-app (softphone) test setup: lets a free SIP app on your iPhone act as
+; the "mobile number" the agent calls, with no SIP trunk and no telecom
+; account. The phone REGISTERS to this Asterisk over Wi-Fi; main.py then
+; dials the endpoint "iphone" (SIP_TRUNK_ENDPOINT=PJSIP DEST_NUMBER=iphone).
+;
+; Installed by setup_softphone.sh, which fills in __PASSWORD__ with a random
+; value and reuses the [trunk-transport] that setup_asterisk.sh adds.
+; Test extensions you can dial FROM the phone app:
+;   600  echo test: you hear your own voice back (proves the audio path)
+;   601  plays a recorded message (proves audio from Asterisk to the phone)
+;   700  the voicebot ANSWERS you (incoming-call mode, the same path a SIP trunk uses)
+
+[iphone]
+type=endpoint
+transport=trunk-transport
+context=softphone-in
+disallow=all
+allow=ulaw
+allow=alaw
+auth=iphone-auth
+aors=iphone
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+dtmf_mode=rfc4733
+
+[iphone-auth]
+type=auth
+auth_type=userpass
+username=iphone
+password=__PASSWORD__
+
+; qualify_frequency=0 on purpose: with the keep-alive check on, Asterisk marks
+; the phone "Unavailable" the moment the app is suspended by iOS (it stops
+; answering the pings) and then refuses to dial it at all. With it off, the
+; call is simply attempted and rings if the app is awake.
+[iphone]
+type=aor
+max_contacts=1
+remove_existing=yes
+qualify_frequency=0
+
+; Calls made FROM the phone app land here.
+[softphone-in]
+exten => 600,1,NoOp(softphone echo test)
+ same => n,Answer()
+ same => n,Echo()
+ same => n,Hangup()
+exten => 700,1,Goto(voicebot-in,700,1)
+exten => 601,1,NoOp(softphone playback test)
+ same => n,Answer()
+ same => n,Wait(1)
+ same => n,Playback(demo-congrats)
+ same => n,Hangup()
+
+; The voicebot's phone calls (the page's "Call phone", and legacy/phone-agent-cli): bridge the
+; answered call to AudioSocket. Unlike [ai-agent-outbound] there is no Wait(1): the
+; caller's first "hello" must not be lost while we wait.
+[ai-agent-bridge]
+exten => s,1,NoOp(voicebot phone call, uuid=${AUDIOSOCKET_UUID})
+ same => n,Answer()
+ same => n,AudioSocket(${AUDIOSOCKET_UUID},${AUDIOSOCKET_HOST_PORT})
+ same => n,Hangup()
+
+; Incoming calls for the voicebot: whoever calls (the test phone on 700; later the SIP trunk
+; with the carrier's number as the extension) is answered and bridged to the bot. The
+; UserEvent tells the voicebot who is calling and which call the AudioSocket belongs to
+; (it reads it over AMI: the AMI user needs "user" in its read= list). X-headers a carrier
+; sends (Ozonetel: X-UCID, X-CALLERNO, X-DID, X-ACCOUNT, X-UUI) are passed along when present.
+[voicebot-in]
+exten => _X.,1,NoOp(incoming voicebot call to ${EXTEN} from ${CALLERID(num)})
+ same => n,Answer()
+ same => n,Set(H=${MD5(${UNIQUEID}${RAND(1,999999999)})})
+ same => n,Set(CALLUUID=${H:0:8}-${H:8:4}-${H:12:4}-${H:16:4}-${H:20:12})
+ same => n,UserEvent(VoicebotCall,Uuid: ${CALLUUID},Did: ${EXTEN},CallerNum: ${CALLERID(num)},CallerName: ${URIENCODE(${CALLERID(name)})},Ucid: ${URIENCODE(${PJSIP_HEADER(read,X-UCID)})},Callerno: ${URIENCODE(${PJSIP_HEADER(read,X-CALLERNO)})},XDid: ${URIENCODE(${PJSIP_HEADER(read,X-DID)})},Account: ${URIENCODE(${PJSIP_HEADER(read,X-ACCOUNT)})},Uui: ${URIENCODE(${PJSIP_HEADER(read,X-UUI)})})
+ same => n,AudioSocket(${CALLUUID},__AUDIOSOCKET_ADDR__)
+ same => n,Hangup()
