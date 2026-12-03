@@ -35,3 +35,9 @@ backend/incoming_profile.json
 
 # Office lock files
 .~lock.*
+
+# private keys
+ssh-key-*
+voicebot_key
+voicebot_key.pub
+*.key

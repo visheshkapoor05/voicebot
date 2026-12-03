@@ -442,6 +442,38 @@ app.add_middleware(
 )
 
 
+class _DemoPasswordGate:
+    """Optional single-password gate (HTTP Basic) for a publicly reachable demo.
+    Active only when DEMO_PASSWORD is set in .env. Covers pages, API and WebSockets
+    (browsers resend the Basic credentials on same-origin WebSocket handshakes).
+    DEMO_USER defaults to "demo". CORS preflight (OPTIONS) passes through."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        password = os.getenv("DEMO_PASSWORD", "")
+        if not password or scope["type"] not in ("http", "websocket") or scope.get("method") == "OPTIONS":
+            return await self.app(scope, receive, send)
+        import base64, hmac
+        want = base64.b64encode(f"{os.getenv('DEMO_USER', 'demo')}:{password}".encode())
+        got = b""
+        for k, v in scope.get("headers", []):
+            if k == b"authorization" and v[:6].lower() == b"basic ":
+                got = v[6:].strip()
+        if hmac.compare_digest(got, want):
+            return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            await receive()
+            return await send({"type": "websocket.close", "code": 1008})
+        await send({"type": "http.response.start", "status": 401, "headers": [
+            (b"www-authenticate", b'Basic realm="Voicebot demo"'), (b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"Login required"})
+
+
+app.add_middleware(_DemoPasswordGate)  # added last = outermost, so it runs before everything else
+
+
 @app.middleware("http")
 async def _no_cache_everything(request, call_next):
     """This is a local dev tool, not a production deployment. Frontend JS
