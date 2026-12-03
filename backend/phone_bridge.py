@@ -51,7 +51,8 @@ TYPE_HANGUP, TYPE_UUID, TYPE_DTMF, TYPE_AUDIO, TYPE_ERROR = 0x00, 0x01, 0x03, 0x
 
 # What the pipeline's init message takes; everything else in the page's options is for this module.
 PIPELINE_KEYS = ("system_prompt", "llm_provider", "tts_provider", "stt_provider", "tts_voice", "tts_model",
-                 "speculative_llm", "casual_speech", "numbers_in_english", "callback_booking", "off_topic_handling")
+                 "speculative_llm", "casual_speech", "numbers_in_english", "callback_booking", "off_topic_handling",
+                 "api_keys")
 
 
 def settings() -> dict:
@@ -434,6 +435,7 @@ class PhoneCallSession:
     async def _on_mic_chunk(self, chunk: np.ndarray) -> None:
         now = time.monotonic()
         level = pa.dbfs16(chunk)
+        self.caller_dbfs = level  # for the page's orb (see _playout_clock)
         speaking = self.playout.bot_speaking()
         if level > self.cfg["barge_dbfs"]:
             self.caller_active = True
@@ -501,6 +503,13 @@ class PhoneCallSession:
                 self.ending.set()
                 return
             self.rec_bot.append(bot_only)
+            # Live loudness for the page's orb, ~12 times a second: the caller's latest chunk and
+            # what the phone is hearing from the bot right now (voice and fillers).
+            self._level_ticks = getattr(self, "_level_ticks", 0) + 1
+            if self._level_ticks % 4 == 0:
+                bot_db = pa.dbfs16(np.frombuffer(frame, dtype="<i2")) if frame else -100.0
+                asyncio.ensure_future(self._ui({"type": "level", "caller": round(getattr(self, "caller_dbfs", -100.0), 1),
+                                                "bot": round(bot_db, 1)}))
             act = self.fillers.due(now, self.playout.filler_active())
             if act:
                 self.playout.start_filler(self.clips[act[0]], act[1])

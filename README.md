@@ -1,4 +1,4 @@
-# Voicebot
+# Voicebot · Dhinchak Pooja
 
 A Hindi/Hinglish voice bot: speech-to-text, LLM and text-to-speech streamed together, with a browser
 test page, outbound phone calls, and incoming calls (a phone or a carrier's SIP trunk calling the bot).
@@ -27,6 +27,14 @@ Open http://localhost:8000. Choose **Realtime streaming**, write or paste a prom
 
 Python 3.10 or newer. `run.sh` is safe to run again at any time.
 
+## Web app
+
+A full front end lives in [web/](web/README.md): set up an agent and call (browser or phone), example
+calls, a pricing comparison, and a Dashboard of saved calls with recordings, transcripts and per-turn
+cost and latency. It is deployed on Vercel, saves calls to Supabase (email sign-in, private per user),
+and talks to this backend (`bash run.sh web`) for the calls themselves. API keys can be entered in the
+web app; they are sent with each call and override this server's `.env` for that call only.
+
 ## Folder layout
 
 ```
@@ -38,6 +46,8 @@ Python 3.10 or newer. `run.sh` is safe to run again at any time.
 ├── frontend/              the test page (plain HTML/JS), plus filler sounds and ambience WAVs it plays
 ├── prompts/               example system prompt (bata-birthday-dhinchak-pooja.txt)
 ├── docs/                  everything written down (below)
+├── web/                  Next.js web app (Vercel) — see web/README.md
+├── supabase/schema.sql   tables, security rules and storage bucket for saved calls
 ├── deploy/
 │   ├── asterisk/          Asterisk setup scripts and config samples
 │   ├── gnani-evon/        docker-compose to self-host Gnani Evon

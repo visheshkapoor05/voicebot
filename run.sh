@@ -26,10 +26,11 @@ fi
 [ "$MODE" = "setup" ] && { echo "Ready. Next: bash run.sh"; exit 0; }
 
 if [ ! -f "$HERE/.env" ]; then
-  echo "No .env yet. Create it:  cp .env.example .env   (then put your SARVAM_API_KEY and GEMINI_API_KEY in it)"; exit 1
+  echo "Note: no .env here. Calls will use the API keys entered in the web app (Dashboard > Settings)."
+  echo "      To keep keys on this machine instead:  cp .env.example .env   and fill it in."
 fi
 # Same PORT the app uses: shell value, else .env, else 8000
-PORT="${PORT:-$(sed -n 's/^PORT=//p' "$HERE/.env" | tail -1)}"; PORT="${PORT:-8000}"
+PORT="${PORT:-$( [ -f "$HERE/.env" ] && sed -n 's/^PORT=//p' "$HERE/.env" | tail -1)}"; PORT="${PORT:-8000}"
 export PORT
 
 if [ "$MODE" = "web" ]; then

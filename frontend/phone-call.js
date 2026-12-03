@@ -14,6 +14,8 @@ const PhoneCall = (() => {
   let finished = false;
   let cb = null;
   let card = null;
+  let lastLevels = { mic: -100, bot: -100 };
+  const base = () => (window.VB_BACKEND || "").replace(/\/$/, "");
 
   function toServer(o) {
     return {
@@ -35,6 +37,7 @@ const PhoneCall = (() => {
       natural_interrupt: !!o.naturalInterrupt,
       voice_tone: o.voiceTone || null,
       ambience: o.ambience || null,
+      api_keys: window.VB_API_KEYS || undefined,
     };
   }
 
@@ -45,6 +48,10 @@ const PhoneCall = (() => {
   }
 
   function handle(msg) {
+    if (msg.type === "level") {
+      lastLevels = { mic: msg.caller, bot: msg.bot }; // the call's audio, measured on the server
+      return;
+    }
     if (msg.type === "call_state") {
       callId = msg.call_id || callId;
       if (msg.state === "dialing") cb.onStatus("processing", "Calling your phone…");
@@ -78,8 +85,11 @@ const PhoneCall = (() => {
     finished = false;
     callId = null;
     card = null;
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${protocol}//${location.host}/ws/phone-call`);
+    if (base()) ws = new WebSocket(base().replace(/^http/, "ws") + "/ws/phone-call");
+    else {
+      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${protocol}//${location.host}/ws/phone-call`);
+    }
     await new Promise((resolve, reject) => {
       ws.onopen = resolve;
       ws.onerror = () => reject(new Error("Could not reach the server to place the call"));
@@ -102,13 +112,17 @@ const PhoneCall = (() => {
   }
 
   function recordingUrl() {
-    return callId ? `/api/phone/recording/${callId}` : null;
+    return callId ? `${base()}/api/phone/recording/${callId}` : null;
   }
 
   async function check(endpoint) {
-    const resp = await fetch(`/api/phone/status?endpoint=${encodeURIComponent(endpoint)}`);
+    const resp = await fetch(`${base()}/api/phone/status?endpoint=${encodeURIComponent(endpoint)}`);
     return resp.json();
   }
 
-  return { start, stop, recordingUrl, check };
+  function levels() {
+    return lastLevels;
+  }
+
+  return { start, stop, recordingUrl, check, levels };
 })();

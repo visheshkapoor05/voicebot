@@ -20,6 +20,31 @@ const STREAMING_PCM_PROVIDERS = new Set(["sarvam", "gnani", "fonada", "elevenlab
 const STREAMING_BLOB_PROVIDERS = new Set(["speechify"]);
 
 const PipelineStream = (() => {
+  // The web app (served elsewhere, e.g. Vercel) sets window.VB_BACKEND to the Python server's
+  // address and window.VB_API_KEYS to the keys kept in the browser. The old page leaves both unset.
+  function backendWs(path) {
+    const base = window.VB_BACKEND || "";
+    if (base) return base.replace(/^http/, "ws").replace(/\/$/, "") + path;
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    return `${protocol}//${location.host}${path}`;
+  }
+  // Live loudness for the web app's orb: the microphone (dBFS per 100 ms chunk) and the bot's
+  // voice as it actually plays (an analyser on the playback chain).
+  let lastMicDb = -100;
+  let playbackAnalyser = null;
+  let analyserBuf = null;
+  function levels() {
+    let bot = -100;
+    if (playbackAnalyser) {
+      if (!analyserBuf || analyserBuf.length !== playbackAnalyser.fftSize) analyserBuf = new Float32Array(playbackAnalyser.fftSize);
+      playbackAnalyser.getFloatTimeDomainData(analyserBuf);
+      let sum = 0;
+      for (let i = 0; i < analyserBuf.length; i++) sum += analyserBuf[i] * analyserBuf[i];
+      const rms = Math.sqrt(sum / analyserBuf.length);
+      bot = rms > 0 ? 20 * Math.log10(rms) : -100;
+    }
+    return { mic: lastMicDb, bot };
+  }
   let ws = null;
   let micStream = null;
   let captureCtx = null;
@@ -454,7 +479,7 @@ const PipelineStream = (() => {
       };
     }
     captureCtx = new (window.AudioContext || window.webkitAudioContext)();
-    await captureCtx.audioWorklet.addModule("live-worklet.js"); // same continuous-capture worklet as Live mode
+    await captureCtx.audioWorklet.addModule((window.VB_ENGINE_BASE || "") + "live-worklet.js"); // same continuous-capture worklet as Live mode
     const source = captureCtx.createMediaStreamSource(micStream);
     workletNode = new AudioWorkletNode(captureCtx, "capture-processor");
     source.connect(workletNode);
@@ -473,6 +498,7 @@ const PipelineStream = (() => {
         const toSend = sendBuffer.slice(0, chunkSamples);
         sendBuffer = sendBuffer.slice(chunkSamples);
         const dbfs = dbfsOf(toSend);
+        lastMicDb = dbfs;
         handleMicLevel(dbfs);
         handleUserSpeechLevel(dbfs);
         const resampled = resampleTo16k(toSend, nativeRate);
@@ -614,6 +640,9 @@ const PipelineStream = (() => {
     if (!playbackGain) {
       playbackGain = playbackCtx.createGain();
       playbackGain.connect(playbackCtx.destination);
+      playbackAnalyser = playbackCtx.createAnalyser();
+      playbackAnalyser.fftSize = 1024;
+      playbackGain.connect(playbackAnalyser);
     }
     return playbackGain;
   }
@@ -796,8 +825,7 @@ const PipelineStream = (() => {
     midSpeechFillersFiredThisSegment = 0;
     lastFillerClipIndex = -1;
 
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${protocol}//${location.host}/ws/pipeline-stream`);
+    ws = new WebSocket(backendWs("/ws/pipeline-stream"));
     ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
@@ -813,6 +841,7 @@ const PipelineStream = (() => {
         numbers_in_english: !!numbersInEnglish,
         callback_booking: !!callbackBooking,
         off_topic_handling: !!offTopicHandling,
+        api_keys: window.VB_API_KEYS || undefined,
       }));
     };
 
@@ -886,6 +915,8 @@ const PipelineStream = (() => {
     if (playbackCtx) playbackCtx.close().catch(() => {});
     playbackCtx = null;
     playbackGain = null;
+    playbackAnalyser = null;
+    lastMicDb = -100;
     resetReplyLog();
     if (ws && ws.readyState === WebSocket.OPEN) ws.close();
     ws = null;
@@ -895,5 +926,5 @@ const PipelineStream = (() => {
     sendBuffer = new Float32Array(0);
   }
 
-  return { start, stop };
+  return { start, stop, levels };
 })();
