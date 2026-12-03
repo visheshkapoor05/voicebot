@@ -16,7 +16,19 @@ venv/
 !config.schema.json
 state.db
 
+# The web app (web/): sources and the built site (web/out, served by the backend) are committed
+!web/package.json
+!web/package-lock.json
+!web/jsconfig.json
+!web/public/samples/*.json
+!web/public/samples/*.wav
+!web/out/
+!web/out/**
+web/node_modules/
+web/.next/
+
 # Runtime data: customer transcripts, recordings, saved incoming-call settings
+data/
 call_notes/
 call_logs/
 backend/incoming_profile.json

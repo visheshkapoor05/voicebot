@@ -17,7 +17,7 @@ WorkingDirectory=/opt/voicebot
 ExecStart=/bin/bash /opt/voicebot/run.sh web
 Restart=on-failure
 RestartSec=5
-# Call logs, notes and recordings are written under WorkingDirectory
+# data/ (calls.db, recordings), call_logs/ and call_notes/ are written under WorkingDirectory; keep them on a persistent disk
 UMask=0077
 
 [Install]

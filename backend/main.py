@@ -31,6 +31,8 @@ from google.genai import types as genai_types
 from pydantic import BaseModel
 
 import call_behaviour
+import call_http
+import call_store
 import costs
 from conversation import DEFAULT_SYSTEM_PROMPT, Conversation
 import phone_bridge
@@ -221,6 +223,66 @@ ELEVENLABS_STT_SILENCE_S = float(os.environ.get("ELEVENLABS_STT_SILENCE_S", "0.3
 ELEVENLABS_TTS_MODEL = os.environ.get("ELEVENLABS_TTS_MODEL", "eleven_flash_v2_5")
 ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "3ASzHLgF5ivYU8p8b79n")  # Tara - Warm, Responsive AI Assistant (needs a paid plan; Sarah EXAVITQu4vr4xnSDxMaL is the free-plan fallback)
 ELEVENLABS_TTS_SAMPLE_RATE = 24000
+
+# ---------------------------------------------------------------- per-call API keys
+# Optional per-call keys: a client may send them ("api_keys" in the init message, or in a request
+# body); the bundled web app does not, so everything uses this server's .env. They apply to that
+# call only, through a context variable: tasks started inside the call inherit it, other calls
+# never see it. Anything a client does not send falls back to .env. Clients are built per key and cached.
+import contextvars as _contextvars
+
+_SESSION_KEYS: "_contextvars.ContextVar[dict]" = _contextvars.ContextVar("session_keys", default={})
+_ENV_KEYS = {
+    "sarvam": SARVAM_API_KEY, "gemini": GEMINI_API_KEY, "elevenlabs": ELEVENLABS_API_KEY, "gnani": GNANI_API_KEY,
+    "deepgram": DEEPGRAM_API_KEY, "fonada": FONADA_API_KEY, "speechify": SPEECHIFY_API_KEY,
+    "groq": GROQ_API_KEY, "cerebras": CEREBRAS_API_KEY,
+}
+
+
+def use_keys(keys: dict | None) -> None:
+    """Sets the keys for the current call (and every task it starts)."""
+    clean = {k: v.strip() for k, v in (keys or {}).items() if k in _ENV_KEYS and isinstance(v, str) and v.strip()}
+    _SESSION_KEYS.set(clean)
+
+
+class _Keys:
+    def __getattr__(self, name: str) -> str:
+        if name not in _ENV_KEYS:
+            raise AttributeError(name)
+        return _SESSION_KEYS.get().get(name) or _ENV_KEYS[name]
+
+
+K = _Keys()
+_CLIENTS: dict = {}
+_CLIENT_KEY = {"sarvam": "sarvam", "gemma": "sarvam", "gemini": "gemini", "genai": "gemini", "groq": "groq",
+               "cerebras": "cerebras", "gnani_tts": "gnani", "elevenlabs_tts": "elevenlabs"}
+
+
+def _client(kind: str):
+    """The API client of this kind for the current call's key, or None if there is no key."""
+    key = getattr(K, _CLIENT_KEY[kind])
+    if not key:
+        return None
+    if (kind, key) not in _CLIENTS:
+        if kind == "sarvam":
+            c = SarvamClient(SarvamConfig(api_key=key))
+        elif kind == "gemma":
+            c = OpenAICompatClient(OpenAICompatConfig(base_url="https://api.sarvam.ai/v2", model="gemma4", api_key=key))
+        elif kind == "gemini":
+            c = GeminiClient(GeminiConfig(api_key=key, model=GEMINI_MODEL))
+        elif kind == "genai":
+            c = genai.Client(api_key=key)
+        elif kind == "groq":
+            c = OpenAICompatClient(OpenAICompatConfig(base_url="https://api.groq.com/openai/v1", model=GROQ_MAVERICK_MODEL, api_key=key))
+        elif kind == "cerebras":
+            c = OpenAICompatClient(OpenAICompatConfig(base_url="https://api.cerebras.ai/v1", model=CEREBRAS_GPTOSS_MODEL, api_key=key))
+        elif kind == "gnani_tts":
+            c = GnaniTTSClient(GnaniTTSConfig(api_key=key, model=GNANI_TTS_MODEL, voice=GNANI_TTS_VOICE))
+        else:
+            c = ElevenLabsClient(key, ELEVENLABS_VOICE_ID, ELEVENLABS_TTS_MODEL)
+        _CLIENTS[(kind, key)] = c
+    return _CLIENTS[(kind, key)]
+
 # Scribe sometimes "hears" a hum from near-silence ("हम्म।", seen on a quiet phone line right after a reply)
 # and a phone bridge reads that as the caller interrupting. Short real answers ("हाँ", "जी") are kept.
 _ELEVENLABS_HUM_ONLY = {"", "hmm", "hm", "mm", "mmm", "umm", "um", "uh", "ah", "huh", "हम्म", "हम", "हं", "हूं", "अं", "आं", "अम्म"}
@@ -245,7 +307,7 @@ async def _elevenlabs_warm_voice(client: "httpx.AsyncClient", voice: str) -> Non
     try:
         async with client.stream(
             "POST", f"{ELEVENLABS_API}/v1/text-to-speech/{voice}/stream",
-            params={"output_format": f"pcm_{ELEVENLABS_TTS_SAMPLE_RATE}"}, headers={"xi-api-key": ELEVENLABS_API_KEY},
+            params={"output_format": f"pcm_{ELEVENLABS_TTS_SAMPLE_RATE}"}, headers={"xi-api-key": K.elevenlabs},
             json={"text": "हाँ।", "model_id": ELEVENLABS_TTS_MODEL, "language_code": "hi"},
         ) as resp:
             async for _ in resp.aiter_bytes():
@@ -265,49 +327,25 @@ _ELEVENLABS_STT_ERRORS = {"error", "auth_error", "quota_exceeded", "rate_limited
                           "session_time_limit_exceeded", "input_error", "invalid_request", "chunk_size_exceeded",
                           "transcriber_error", "unaccepted_terms"}
 
-if not SARVAM_API_KEY:
-    logger.warning("SARVAM_API_KEY is not set -- STT/TTS/Sarvam-LLM calls will fail")
+if not K.sarvam:
+    logger.warning("SARVAM_API_KEY is not set -- calls need a Sarvam key from the browser (web app Settings)")
 
-SARVAM_CONFIG = SarvamConfig(api_key=SARVAM_API_KEY)
-sarvam_client = SarvamClient(SARVAM_CONFIG)
-gemini_client = GeminiClient(GeminiConfig(api_key=GEMINI_API_KEY, model=GEMINI_MODEL)) if GEMINI_API_KEY else None
-genai_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
-groq_client = (
-    OpenAICompatClient(OpenAICompatConfig(base_url="https://api.groq.com/openai/v1", model=GROQ_MAVERICK_MODEL, api_key=GROQ_API_KEY))
-    if GROQ_API_KEY
-    else None
-)
-cerebras_client = (
-    OpenAICompatClient(OpenAICompatConfig(base_url="https://api.cerebras.ai/v1", model=CEREBRAS_GPTOSS_MODEL, api_key=CEREBRAS_API_KEY))
-    if CEREBRAS_API_KEY
-    else None
-)
+SARVAM_CONFIG = SarvamConfig(api_key=K.sarvam)
 # Gemma 4 31B on Sarvam's open-weight endpoint. It lives on /v2 only -- /v1
 # rejects every model except sarvam-105b*. Compared with Gemini 3.1 Flash-Lite
 # on the real prompt and replayed real turns (2026-11-05): first sentence
 # ~265ms vs ~820ms (p50, 95 paced calls; p90 ~850ms), similar reply behaviour,
 # same LLM cost per turn, and replies ~25% shorter, which cuts TTS cost.
 # Sarvam rate-limits it hard on bursts (429, retry-after 19s) and one call
-# stalled past a 20s timeout, which is why _llm_stream_with_fallback() below
-# exists. GEMMA_SCRIPT_RULE exists because Gemma, given a Roman-script name,
-# wrote the customer's name partly in Thai letters on the opening turn.
-GEMMA_FIRST_TEXT_TIMEOUT_S = float(os.environ.get("GEMMA_FIRST_TEXT_TIMEOUT_S", "2.0"))
+# stalled past a 20s timeout. There is no automatic fallback to another LLM
+# for now: a failed turn shows an error. GEMMA_SCRIPT_RULE exists because Gemma,
+# given a Roman-script name, wrote the customer's name partly in Thai letters
+# on the opening turn.
 GEMMA_SCRIPT_RULE = "\n\nWhen you reply in Hindi, use only Devanagari script, including for names."
-gemma_client = (
-    OpenAICompatClient(OpenAICompatConfig(base_url="https://api.sarvam.ai/v2", model="gemma4", api_key=SARVAM_API_KEY))
-    if SARVAM_API_KEY
-    else None
-)
 gnani_client = (
     OpenAICompatClient(OpenAICompatConfig(base_url=GNANI_EVON_BASE_URL, model=GNANI_EVON_MODEL, api_key=GNANI_EVON_API_KEY))
     if GNANI_EVON_BASE_URL
     else None
-)
-gnani_tts_client = (
-    GnaniTTSClient(GnaniTTSConfig(api_key=GNANI_API_KEY, model=GNANI_TTS_MODEL, voice=GNANI_TTS_VOICE)) if GNANI_API_KEY else None
-)
-elevenlabs_tts_client = (
-    ElevenLabsClient(ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID, ELEVENLABS_TTS_MODEL) if ELEVENLABS_API_KEY else None
 )
 
 _LLM_PROVIDERS = {"sarvam", "gemini", "gemma4", "groq_maverick", "groq_llama31", "gnani_evon", "cerebras_gptoss", "cerebras_qwen"}
@@ -321,14 +359,14 @@ def _llm_provider_error(provider: str) -> str | None:
     """None if this llm_provider is usable right now, else the reason it isn't."""
     if provider not in _LLM_PROVIDERS:
         return f"Unknown llm_provider: {provider}"
-    if provider == "gemini" and gemini_client is None:
-        return "GEMINI_API_KEY is not configured on the server yet"
-    if provider == "gemma4" and gemma_client is None:
-        return "SARVAM_API_KEY is not configured on the server yet"
-    if provider in _GROQ_MODEL_BY_PROVIDER and groq_client is None:
-        return "GROQ_API_KEY is not configured on the server yet"
-    if provider in _CEREBRAS_MODEL_BY_PROVIDER and cerebras_client is None:
-        return "CEREBRAS_API_KEY is not configured on the server yet"
+    if provider == "gemini" and _client("gemini") is None:
+        return "No Gemini API key: set GEMINI_API_KEY in the server's .env"
+    if provider == "gemma4" and _client("gemma") is None:
+        return "No Sarvam API key: set SARVAM_API_KEY in the server's .env"
+    if provider in _GROQ_MODEL_BY_PROVIDER and _client("groq") is None:
+        return "No Groq API key: set GROQ_API_KEY in the server's .env"
+    if provider in _CEREBRAS_MODEL_BY_PROVIDER and _client("cerebras") is None:
+        return "No Cerebras API key: set CEREBRAS_API_KEY in the server's .env"
     if provider == "gnani_evon" and gnani_client is None:
         return "GNANI_EVON_BASE_URL is not configured -- Evon v3.3 has no hosted API, point this at your own self-hosted inference server"
     return None
@@ -341,66 +379,66 @@ def _with_gemma_script_rule(messages: list[dict]) -> list[dict]:
 def _llm_chat(provider: str, messages: list[dict]):
     """Dispatches a non-streaming chat call to whichever LLM provider was picked."""
     if provider == "gemini":
-        return gemini_client.chat(messages)
+        return _client("gemini").chat(messages)
     if provider == "gemma4":
-        return gemma_client.chat(_with_gemma_script_rule(messages))
+        return _client("gemma").chat(_with_gemma_script_rule(messages))
     if provider in _GROQ_MODEL_BY_PROVIDER:
-        return groq_client.chat(messages, model=_GROQ_MODEL_BY_PROVIDER[provider])
+        return _client("groq").chat(messages, model=_GROQ_MODEL_BY_PROVIDER[provider])
     if provider in _CEREBRAS_MODEL_BY_PROVIDER:
-        return cerebras_client.chat(messages, model=_CEREBRAS_MODEL_BY_PROVIDER[provider])
+        return _client("cerebras").chat(messages, model=_CEREBRAS_MODEL_BY_PROVIDER[provider])
     if provider == "gnani_evon":
         return gnani_client.chat(messages)
-    return sarvam_client.chat(messages)
+    return _client("sarvam").chat(messages)
 
 
 def _llm_chat_stream(provider: str, messages: list[dict]):
     """Dispatches a streaming chat call. Returns an async generator of (delta, usage)."""
     if provider == "gemini":
-        return gemini_client.chat_stream(messages)
+        return _client("gemini").chat_stream(messages)
     if provider == "gemma4":
-        return gemma_client.chat_stream(_with_gemma_script_rule(messages))
+        return _client("gemma").chat_stream(_with_gemma_script_rule(messages))
     if provider in _GROQ_MODEL_BY_PROVIDER:
-        return groq_client.chat_stream(messages, model=_GROQ_MODEL_BY_PROVIDER[provider])
+        return _client("groq").chat_stream(messages, model=_GROQ_MODEL_BY_PROVIDER[provider])
     if provider in _CEREBRAS_MODEL_BY_PROVIDER:
-        return cerebras_client.chat_stream(messages, model=_CEREBRAS_MODEL_BY_PROVIDER[provider])
+        return _client("cerebras").chat_stream(messages, model=_CEREBRAS_MODEL_BY_PROVIDER[provider])
     if provider == "gnani_evon":
         return gnani_client.chat_stream(messages)
-    return sarvam_client.chat_stream(messages)
+    return _client("sarvam").chat_stream(messages)
 
 
-async def _llm_stream_with_fallback(provider: str, messages: list[dict], used: dict):
-    """Same stream as _llm_chat_stream(), except Gemma 4 gets a safety net: if it
-    errors (in practice Sarvam's 429s), stalls, or ends without producing any
-    text, the turn is answered by Gemini instead of failing. used["provider"]
-    records who really answered, so usage parsing, cost, and the report are
-    right for that turn. Once text has gone out nothing can be swapped -- it
-    may already be on its way to TTS -- so only the wait for the FIRST text is
-    protected."""
-    used["provider"] = provider
-    stream = _llm_chat_stream(provider, messages)
-    if provider != "gemma4" or gemini_client is None:
-        async for item in stream:
-            yield item
-        return
-    try:
-        while True:
-            item = await asyncio.wait_for(stream.__anext__(), timeout=GEMMA_FIRST_TEXT_TIMEOUT_S)
-            yield item
-            if item[0]:
-                break
-    except (OpenAICompatAPIError, asyncio.TimeoutError, StopAsyncIteration) as exc:
-        logger.warning("pipeline-stream: gemma4 gave no text, falling back to Gemini: %r", exc)
-        used["provider"] = "gemini"
-        async for item in _llm_chat_stream("gemini", messages):
-            yield item
-        return
-    async for item in stream:
-        yield item
+API_DESCRIPTION = """
+One server runs the web app, this API and the call WebSockets.
 
+**What is here**
+- **Calls**: saved calls for the Dashboard (transcript, cost, latency, recording).
+- **Announcement**: turn a script into speech.
+- **Phone**: incoming-call settings, phone status, recordings.
+- **System**: health and configured keys.
+- **Earlier REST bot**: the request/response (non-streaming) pipeline used by `/classic/`.
 
-app = FastAPI(title="Local Voicebot")
+**WebSockets are not shown in Swagger.** Live calls use `/ws/pipeline-stream` (browser call),
+`/ws/phone-call` (phone call placed from the page) and `/ws/live` (Gemini Live). Their messages are
+described in `docs/api.md`.
+
+API keys live in the server's `.env`; no endpoint needs a login (keep the server on a private
+network or behind the proxy's authentication).
+"""
+app = FastAPI(
+    title="Voicebot API",
+    description=API_DESCRIPTION,
+    version="1.0",
+    openapi_tags=[
+        {"name": "Calls", "description": "Saved calls for the Dashboard."},
+        {"name": "Announcement", "description": "Script to speech."},
+        {"name": "Phone", "description": "Phone calls through Asterisk: incoming-call settings, status, recordings."},
+        {"name": "System", "description": "Health and configuration."},
+        {"name": "Earlier REST bot", "description": "Non-streaming pipeline used by the plain test page at /classic/."},
+        {"name": "Notes and reports", "description": "Call notes and the Excel report."},
+    ],
+)
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+    allow_private_network=True,  # Chrome private-network preflight, for a page on another origin calling a local backend
 )
 
 
@@ -421,6 +459,9 @@ async def _no_cache_everything(request, call_next):
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
+    # Lets the deployed web app (an https page) call this server on localhost: Chrome asks the
+    # server to opt in to requests from a public site to a private address.
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
     return response
 
 # session_id -> {"conversation": Conversation, "llm_provider": str, "tts_provider": str}
@@ -435,17 +476,17 @@ def _validate_provider(kind: str, provider: str) -> None:
         return
     if provider not in _TTS_PROVIDERS:
         raise HTTPException(400, f"Unknown {kind}_provider: {provider}")
-    if provider == "gemini" and gemini_client is None:
-        raise HTTPException(400, "GEMINI_API_KEY is not configured on the server yet")
-    if provider == "gnani" and gnani_tts_client is None:
-        raise HTTPException(400, "GNANI_API_KEY is not configured on the server yet")
-    if provider == "elevenlabs" and elevenlabs_tts_client is None:
-        raise HTTPException(400, "ELEVENLABS_API_KEY is not configured on the server yet")
+    if provider == "gemini" and _client("gemini") is None:
+        raise HTTPException(400, "No Gemini API key: set GEMINI_API_KEY in the server's .env")
+    if provider == "gnani" and _client("gnani_tts") is None:
+        raise HTTPException(400, "No Gnani API key: set GNANI_API_KEY in the server's .env")
+    if provider == "elevenlabs" and _client("elevenlabs_tts") is None:
+        raise HTTPException(400, "No ElevenLabs API key: set ELEVENLABS_API_KEY in the server's .env")
 
 
 def _synthesize(provider: str, text: str, voice: str | None = None) -> tuple:
     """Returns (SynthesizeResult, StageMetrics) for whichever TTS provider is picked."""
-    client = {"gemini": gemini_client, "gnani": gnani_tts_client, "elevenlabs": elevenlabs_tts_client}.get(provider, sarvam_client)
+    client = {"gemini": _client("gemini"), "gnani": _client("gnani_tts"), "elevenlabs": _client("elevenlabs_tts")}.get(provider, _client("sarvam"))
     try:
         result = client.synthesize(text, voice)
     except (SarvamAPIError, GeminiAPIError, GnaniTTSAPIError, ElevenLabsAPIError) as exc:
@@ -473,10 +514,10 @@ _STREAMING_TTS_PROVIDERS = {"sarvam", "gnani", "speechify", "fonada", "elevenlab
 def _tts_stream_connect_info(provider: str) -> tuple[str, dict]:
     """(uri, headers) to open this provider's realtime TTS WebSocket."""
     if provider == "gnani":
-        return GNANI_TTS_REALTIME_URL, {"X-API-Key-ID": GNANI_API_KEY}
+        return GNANI_TTS_REALTIME_URL, {"X-API-Key-ID": K.gnani}
     return (
         f"{SARVAM_TTS_STREAM_URL}?model={SARVAM_CONFIG.tts_model}&send_completion_event=true",
-        {"api-subscription-key": SARVAM_API_KEY},
+        {"api-subscription-key": K.sarvam},
     )
 
 
@@ -832,9 +873,10 @@ class TTSOnlyRequest(BaseModel):
     text: str
     tts_provider: str = "sarvam"  # "sarvam" | "gemini"
     tts_voice: str | None = None
+    api_keys: dict | None = None
 
 
-@app.post("/api/session/start", response_model=StartSessionResponse)
+@app.post("/api/session/start", response_model=StartSessionResponse, tags=["Earlier REST bot"], summary="Start a REST-pipeline session")
 def start_session(req: StartSessionRequest):
     _validate_provider("llm", req.llm_provider)
     _validate_provider("tts", req.tts_provider)
@@ -853,7 +895,7 @@ def start_session(req: StartSessionRequest):
     )
 
 
-@app.post("/api/converse")
+@app.post("/api/converse", tags=["Earlier REST bot"], summary="Send one recorded utterance, get the bot's reply (audio + text + metrics)")
 async def converse(
     session_id: str = Form(...),
     duration_seconds: float = Form(...),
@@ -871,7 +913,7 @@ async def converse(
 
     # --- STT ---
     try:
-        stt_result = sarvam_client.transcribe(
+        stt_result = _client("sarvam").transcribe(
             audio_bytes, audio.filename or "utterance.webm", audio.content_type or "audio/webm"
         )
     except SarvamAPIError as exc:
@@ -936,8 +978,9 @@ async def converse(
     }
 
 
-@app.post("/api/tts-only")
+@app.post("/api/tts-only", tags=["Announcement"], summary="Turn text into speech (base64 WAV) with cost and latency")
 def tts_only(req: TTSOnlyRequest):
+    use_keys(req.api_keys)
     text = req.text.strip()
     if not text:
         raise HTTPException(400, "text is empty")
@@ -1008,8 +1051,8 @@ async def live_conversation(websocket: WebSocket):
       to instant as a continuous session).
     """
     await websocket.accept()
-    if genai_client is None:
-        await websocket.send_json({"type": "error", "message": "GEMINI_API_KEY is not configured on the server"})
+    if _client("genai") is None:
+        await websocket.send_json({"type": "error", "message": "No Gemini API key: set GEMINI_API_KEY in the server's .env"})
         await websocket.close()
         return
 
@@ -1018,6 +1061,7 @@ async def live_conversation(websocket: WebSocket):
     except Exception:
         await websocket.close()
         return
+    use_keys(init_msg.get("api_keys"))  # keys from the browser, for this call only
     system_prompt = (init_msg.get("system_prompt") or "").strip() or DEFAULT_SYSTEM_PROMPT
     voice = init_msg.get("voice") or "Kore"
     strategy = init_msg.get("session_strategy") or "continuous"
@@ -1113,7 +1157,7 @@ async def live_conversation(websocket: WebSocket):
             config = _build_live_config(system_prompt, history_text, voice)
             t_connect0 = time.perf_counter()
             logger.info("live: connecting session for turn %d (strategy=%s)", turn_num, strategy)
-            async with genai_client.aio.live.connect(model=GEMINI_LIVE_MODEL, config=config) as session:
+            async with _client("genai").aio.live.connect(model=GEMINI_LIVE_MODEL, config=config) as session:
                 logger.info("live: session for turn %d connected in %.0fms", turn_num, (time.perf_counter() - t_connect0) * 1000)
                 session_holder["session"] = session
                 if pending_buffer:
@@ -1162,6 +1206,13 @@ async def live_conversation(websocket: WebSocket):
 
 @app.websocket("/ws/pipeline-stream")
 async def pipeline_stream(websocket: WebSocket):
+    """Every call (browser, phone, incoming: the phone bridge also comes through here) gets its own
+    HTTP client for the LLM, reused across its turns and closed when the call ends (call_http.py)."""
+    async with call_http.call_session():
+        await _pipeline_stream_call(websocket)
+
+
+async def _pipeline_stream_call(websocket: WebSocket):
     """Realtime-streaming Pipeline mode: replaces record-then-POST with a
     continuous WebSocket relay to a realtime STT provider -- Sarvam
     (saaras:v3-realtime, the default) or Deepgram (Nova-3 Multilingual),
@@ -1194,8 +1245,10 @@ async def pipeline_stream(websocket: WebSocket):
     except Exception:
         await websocket.close()
         return
+    use_keys(init_msg.get("api_keys"))  # keys from the browser, for this call only
     system_prompt = (init_msg.get("system_prompt") or "").strip() or DEFAULT_SYSTEM_PROMPT
     llm_provider = init_msg.get("llm_provider") or "sarvam"
+    call_http.warm(llm_provider)  # open the model API connection now, not on the first turn
     tts_provider = init_msg.get("tts_provider") or "sarvam"
     stt_provider = init_msg.get("stt_provider") or "sarvam"
     tts_voice = init_msg.get("tts_voice") or None
@@ -1215,12 +1268,12 @@ async def pipeline_stream(websocket: WebSocket):
         system_prompt, bool(init_msg.get("callback_booking")), bool(init_msg.get("off_topic_handling"))
     )
 
-    if stt_provider == "sarvam" and not SARVAM_API_KEY:
-        await websocket.send_json({"type": "error", "message": "SARVAM_API_KEY is not configured on the server"})
+    if stt_provider == "sarvam" and not K.sarvam:
+        await websocket.send_json({"type": "error", "message": "No Sarvam API key: set SARVAM_API_KEY in the server's .env"})
         await websocket.close()
         return
-    stt_unconfigured = ((stt_provider == "deepgram" and not DEEPGRAM_API_KEY) or (stt_provider == "gnani" and not GNANI_API_KEY)
-                        or (stt_provider == "elevenlabs" and not ELEVENLABS_API_KEY))
+    stt_unconfigured = ((stt_provider == "deepgram" and not K.deepgram) or (stt_provider == "gnani" and not K.gnani)
+                        or (stt_provider == "elevenlabs" and not K.elevenlabs))
     if stt_provider not in _STT_PROVIDERS or stt_unconfigured:
         await websocket.send_json({"type": "error", "message": f"Invalid or unconfigured stt_provider: {stt_provider}"})
         await websocket.close()
@@ -1231,10 +1284,10 @@ async def pipeline_stream(websocket: WebSocket):
         await websocket.close()
         return
     tts_unconfigured = (
-        (tts_provider == "gemini" and gemini_client is None)
-        or (tts_provider == "speechify" and not SPEECHIFY_API_KEY)
-        or (tts_provider == "fonada" and not FONADA_API_KEY)
-        or (tts_provider == "elevenlabs" and not ELEVENLABS_API_KEY)
+        (tts_provider == "gemini" and _client("gemini") is None)
+        or (tts_provider == "speechify" and not K.speechify)
+        or (tts_provider == "fonada" and not K.fonada)
+        or (tts_provider == "elevenlabs" and not K.elevenlabs)
     )
     if tts_provider not in _TTS_PROVIDERS or tts_unconfigured:
         await websocket.send_json({"type": "error", "message": f"Invalid or unconfigured tts_provider: {tts_provider}"})
@@ -1263,7 +1316,7 @@ async def pipeline_stream(websocket: WebSocket):
             try:
                 await speechify_http_client.get(
                     "https://api.speechify.ai/v1/voices",
-                    headers={"Authorization": f"Bearer {SPEECHIFY_API_KEY}"},
+                    headers={"Authorization": f"Bearer {K.speechify}"},
                     params={"limit": 1},
                 )
             except Exception:
@@ -1282,20 +1335,20 @@ async def pipeline_stream(websocket: WebSocket):
             f"{ELEVENLABS_STT_URL}?model_id={ELEVENLABS_STT_MODEL}&audio_format=pcm_16000&language_code=hi"
             f"&commit_strategy=vad&vad_silence_threshold_secs={ELEVENLABS_STT_SILENCE_S}"
         )
-        stt_headers = {"xi-api-key": ELEVENLABS_API_KEY}
+        stt_headers = {"xi-api-key": K.elevenlabs}
     elif stt_provider == "deepgram":
         stt_uri = (
             f"{DEEPGRAM_REALTIME_STT_URL}?model={DEEPGRAM_REALTIME_STT_MODEL}&language=multi"
             "&encoding=linear16&sample_rate=16000&interim_results=true&vad_events=true"
             "&endpointing=500&utterance_end_ms=1000"
         )
-        stt_headers = {"Authorization": f"Token {DEEPGRAM_API_KEY}"}
+        stt_headers = {"Authorization": f"Token {K.deepgram}"}
     elif stt_provider == "gnani":
         # No query string here -- Gnani's protocol puts everything (auth,
         # language, model, sample rate) in WebSocket upgrade headers instead.
         stt_uri = GNANI_REALTIME_STT_URL
         stt_headers = {
-            "x-api-key-id": GNANI_API_KEY,
+            "x-api-key-id": K.gnani,
             "language_code": "hi-IN",
             "model": GNANI_STT_MODEL,
             "format": GNANI_STT_FORMAT,
@@ -1306,7 +1359,7 @@ async def pipeline_stream(websocket: WebSocket):
             f"{SARVAM_REALTIME_STT_URL}?language_code=hi-IN&model={SARVAM_REALTIME_STT_MODEL}"
             f"&stream_type=fast&encoding=linear16&sample_rate=16000&silence_duration_ms={SARVAM_STT_SILENCE_MS}"
         )
-        stt_headers = {"api-subscription-key": SARVAM_API_KEY}
+        stt_headers = {"api-subscription-key": K.sarvam}
     try:
         stt_ws = await websockets.connect(stt_uri, additional_headers=stt_headers)
     except Exception as exc:
@@ -1655,7 +1708,7 @@ async def pipeline_stream(websocket: WebSocket):
                     sentence_completed = False
                     try:
                         async with websockets.connect(
-                            GNANI_TTS_REALTIME_URL, additional_headers={"X-API-Key-ID": GNANI_API_KEY}
+                            GNANI_TTS_REALTIME_URL, additional_headers={"X-API-Key-ID": K.gnani}
                         ) as sentence_ws:
                             for frame in _tts_stream_sentence_frames("gnani", sentence, tts_voice):
                                 await sentence_ws.send(frame)
@@ -1719,7 +1772,7 @@ async def pipeline_stream(websocket: WebSocket):
                     sentence_completed = False
                     try:
                         body = {"input": sentence, "voice_id": tts_voice or SPEECHIFY_VOICE, "model": tts_model or SPEECHIFY_MODEL}
-                        headers = {"Authorization": f"Bearer {SPEECHIFY_API_KEY}"}
+                        headers = {"Authorization": f"Bearer {K.speechify}"}
                         # Reuses speechify_http_client (one per WS session,
                         # created in pipeline_stream()) instead of opening a
                         # fresh httpx.AsyncClient per sentence -- confirmed
@@ -1780,7 +1833,7 @@ async def pipeline_stream(websocket: WebSocket):
                         async with elevenlabs_http_client.stream(
                             "POST", f"{ELEVENLABS_API}/v1/text-to-speech/{voice}/stream",
                             params={"output_format": f"pcm_{ELEVENLABS_TTS_SAMPLE_RATE}"},
-                            headers={"xi-api-key": ELEVENLABS_API_KEY}, json=body,
+                            headers={"xi-api-key": K.elevenlabs}, json=body,
                         ) as resp:
                             if resp.status_code != 200:
                                 err_body = await resp.aread()
@@ -1843,7 +1896,7 @@ async def pipeline_stream(websocket: WebSocket):
             wrongly showed as LLM latency."""
             nonlocal tts_ws, receiver_task
             if tts_provider == "fonada":
-                tts_ws = await websockets.connect(f"{FONADA_WS_URL}?api_key={FONADA_API_KEY}")
+                tts_ws = await websockets.connect(f"{FONADA_WS_URL}?api_key={K.fonada}")
                 # Fonada accepts the socket even for a bad key and reports the
                 # problem in this first frame, then closes. It must be read,
                 # not assumed to be "ready": the next send would otherwise
@@ -1922,7 +1975,7 @@ async def pipeline_stream(websocket: WebSocket):
         full_reply = ""
         last_usage: dict | None = None
         try:
-            stream = _llm_stream_with_fallback(llm_provider, llm_messages, llm_used)
+            stream = _llm_chat_stream(llm_provider, llm_messages)
             async for delta, usage in stream:
                 if barge_in_event is not None and barge_in_event.is_set():
                     # The browser already cut audible playback locally, the
@@ -2554,7 +2607,7 @@ async def _phone_incoming_startup():
     global _keepwarm_task
     phone_bridge.notes_writer = _notes_for_incoming
     await phone_bridge.start_incoming()
-    if ELEVENLABS_API_KEY and ELEVENLABS_KEEPWARM_S > 0:
+    if K.elevenlabs and ELEVENLABS_KEEPWARM_S > 0:
         _keepwarm_task = asyncio.create_task(_elevenlabs_keepwarm_loop())  # an incoming call must not hit a cold voice
 
 
@@ -2567,27 +2620,27 @@ async def _phone_incoming_shutdown():
 
 def _notes_for_incoming(turns: list[dict], llm_provider: str | None) -> dict:
     """Callback-booking notes for a call that nobody watched on the page."""
-    provider = "gemini" if gemini_client is not None else (llm_provider or "sarvam")
+    provider = "gemini" if _client("gemini") is not None else (llm_provider or "sarvam")
     return call_behaviour.extract_notes(lambda m: _llm_chat(provider, m), turns)
 
 
-@app.get("/api/phone/incoming")
+@app.get("/api/phone/incoming", tags=["Phone"], summary="Is the incoming-call listener up, calls in progress, and the saved agent")
 def phone_incoming_status():
     return {**phone_bridge.incoming_status(), "profile": {k: v for k, v in phone_bridge.load_profile().items() if k != "system_prompt"}}
 
 
-@app.post("/api/phone/incoming-profile")
+@app.post("/api/phone/incoming-profile", tags=["Phone"], summary="Set the agent that answers incoming calls")
 async def phone_incoming_profile(options: dict):
     """The page's "Use these settings for incoming calls": what the bot does when someone calls it."""
     return phone_bridge.save_profile(options)
 
 
-@app.get("/api/phone/status")
+@app.get("/api/phone/status", tags=["Phone"], summary="Is the phone endpoint registered with Asterisk")
 async def phone_status(endpoint: str = "iphone"):
     return await phone_bridge.status(endpoint)
 
 
-@app.get("/api/phone/recording/{call_id}")
+@app.get("/api/phone/recording/{call_id}", tags=["Phone"], summary="Recording of a phone call placed from the page")
 def phone_recording(call_id: str):
     path = phone_bridge.RECORDINGS.get(call_id)
     if not path or not os.path.exists(path):
@@ -2600,14 +2653,16 @@ class CallNotesRequest(BaseModel):
     llm_provider: str | None = None
     started_at: str | None = None  # ISO time the call started (page clock)
     mode: str | None = None
+    api_keys: dict | None = None
 
 
-@app.post("/api/call-notes")
+@app.post("/api/call-notes", tags=["Notes and reports"], summary="Outcome and callback notes written from a call's turns")
 def call_notes(req: CallNotesRequest):
     """After a call with callback booking on: the transcript -> outcome, agreed callback time and
     remarks, appended to call_notes/notes.jsonl and returned to the page. Uses Gemini when it is
     configured (good at strict JSON), otherwise the call's own LLM."""
-    provider = "gemini" if gemini_client is not None else (req.llm_provider or "sarvam")
+    use_keys(req.api_keys)
+    provider = "gemini" if _client("gemini") is not None else (req.llm_provider or "sarvam")
     if _llm_provider_error(provider):
         raise HTTPException(status_code=400, detail=_llm_provider_error(provider))
     started = None
@@ -2624,7 +2679,7 @@ def call_notes(req: CallNotesRequest):
                                              "transcript": call_behaviour.transcript_text(req.turns)})
 
 
-@app.post("/api/export-report")
+@app.post("/api/export-report", tags=["Notes and reports"], summary="Excel report of a call")
 def export_report(req: ExportReportRequest):
     from io import BytesIO
 
@@ -2682,20 +2737,36 @@ def export_report(req: ExportReportRequest):
     )
 
 
-@app.get("/api/health")
+@app.get("/api/health", tags=["System"], summary="Which API keys are configured")
 def health():
     return {
-        "sarvam_configured": bool(SARVAM_API_KEY),
-        "gemini_configured": gemini_client is not None,
+        "sarvam_configured": bool(K.sarvam),
+        "gemini_configured": _client("gemini") is not None,
         "gemini_live_model": GEMINI_LIVE_MODEL,
-        "deepgram_configured": bool(DEEPGRAM_API_KEY),
-        "elevenlabs_configured": bool(ELEVENLABS_API_KEY),
-        "gnani_configured": bool(GNANI_API_KEY),
-        "groq_configured": groq_client is not None,
+        "deepgram_configured": bool(K.deepgram),
+        "elevenlabs_configured": bool(K.elevenlabs),
+        "gnani_configured": bool(K.gnani),
+        "groq_configured": _client("groq") is not None,
         "gnani_evon_configured": gnani_client is not None,
+        "open_call_http_clients": len(call_http.OPEN),  # one per call in progress; more would mean a leak
     }
 
 
-# Serve the frontend last, so it doesn't shadow the /api/* routes above.
-_frontend_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend")
-app.mount("/", StaticFiles(directory=_frontend_dir, html=True), name="frontend")
+app.include_router(call_store.router)
+
+# Static files go last, so they don't shadow the /api/* and /ws/* routes above.
+#   /            the web app (web/out, built with `npm run build` in web/); the plain test page if not built
+#   /classic/    the plain test page (frontend/)
+#   /engine/ /filler-sounds/ /ambience/   the browser audio engine and its sounds, shared by both pages
+_root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_frontend_dir = os.path.join(_root_dir, "frontend")
+_web_dir = os.path.join(_root_dir, "web", "out")
+app.mount("/engine", StaticFiles(directory=_frontend_dir), name="engine")
+app.mount("/filler-sounds", StaticFiles(directory=os.path.join(_frontend_dir, "filler-sounds")), name="filler-sounds")
+app.mount("/ambience", StaticFiles(directory=os.path.join(_frontend_dir, "ambience")), name="ambience")
+app.mount("/classic", StaticFiles(directory=_frontend_dir, html=True), name="classic")
+app.mount(
+    "/",
+    StaticFiles(directory=_web_dir if os.path.isfile(os.path.join(_web_dir, "index.html")) else _frontend_dir, html=True),
+    name="frontend",
+)

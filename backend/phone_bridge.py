@@ -51,7 +51,8 @@ TYPE_HANGUP, TYPE_UUID, TYPE_DTMF, TYPE_AUDIO, TYPE_ERROR = 0x00, 0x01, 0x03, 0x
 
 # What the pipeline's init message takes; everything else in the page's options is for this module.
 PIPELINE_KEYS = ("system_prompt", "llm_provider", "tts_provider", "stt_provider", "tts_voice", "tts_model",
-                 "speculative_llm", "casual_speech", "numbers_in_english", "callback_booking", "off_topic_handling")
+                 "speculative_llm", "casual_speech", "numbers_in_english", "callback_booking", "off_topic_handling",
+                 "api_keys")
 
 
 def settings() -> dict:
@@ -434,6 +435,7 @@ class PhoneCallSession:
     async def _on_mic_chunk(self, chunk: np.ndarray) -> None:
         now = time.monotonic()
         level = pa.dbfs16(chunk)
+        self.caller_dbfs = level  # for the page's orb (see _playout_clock)
         speaking = self.playout.bot_speaking()
         if level > self.cfg["barge_dbfs"]:
             self.caller_active = True
@@ -501,6 +503,13 @@ class PhoneCallSession:
                 self.ending.set()
                 return
             self.rec_bot.append(bot_only)
+            # Live loudness for the page's orb, ~12 times a second: the caller's latest chunk and
+            # what the phone is hearing from the bot right now (voice and fillers).
+            self._level_ticks = getattr(self, "_level_ticks", 0) + 1
+            if self._level_ticks % 4 == 0:
+                bot_db = pa.dbfs16(np.frombuffer(frame, dtype="<i2")) if frame else -100.0
+                asyncio.ensure_future(self._ui({"type": "level", "caller": round(getattr(self, "caller_dbfs", -100.0), 1),
+                                                "bot": round(bot_db, 1)}))
             act = self.fillers.due(now, self.playout.filler_active())
             if act:
                 self.playout.start_filler(self.clips[act[0]], act[1])
@@ -702,6 +711,32 @@ class IncomingCallSession(PhoneCallSession):
                "cost_inr": round(cost, 4), "notes": notes}
         with open(CALL_LOG_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        try:  # also into the Dashboard's call store
+            await asyncio.to_thread(self._save_to_store, notes, cost, rec)
+        except Exception:
+            logger.exception("phone: incoming call %s: saving it to the Dashboard failed", self.call_id)
+
+    def _save_to_store(self, notes: dict | None, cost: float, rec: str | None) -> None:
+        import call_store
+
+        def ms(t, stage):
+            return ((t.get("metrics") or {}).get(stage) or {}).get("latency_ms")
+
+        turns = [{
+            "caller": t.get("transcript"), "bot": t.get("reply_text"),
+            "stt_ms": ms(t, "stt"), "llm_ms": ms(t, "llm"), "tts_ms": ms(t, "tts"),
+            "total_ms": (t.get("metrics") or {}).get("total_latency_ms"),
+            "cost_inr": (t.get("metrics") or {}).get("total_cost_inr"), "metrics": t.get("metrics"),
+        } for t in self.turns if t.get("transcript") or t.get("reply_text")]
+        who = self.meta or {}
+        call_store.insert_call({
+            "mode": "incoming", "agent": "Incoming call", "stt": self.o.get("stt_provider"), "llm": self.o.get("llm_provider"),
+            "tts": self.o.get("tts_provider"), "voice": self.o.get("tts_provider"),
+            "duration_s": round(time.time() - self.started_at, 1),
+            "outcome": (notes or {}).get("outcome") if isinstance(notes, dict) else None,
+            "notes": notes if isinstance(notes, dict) and "error" not in notes else None,
+            "caller": who.get("callerno") or who.get("name") or None,
+        }, turns, rec if rec and os.path.exists(rec) else None)
 
 
 async def _wait_for_meta(call_uuid: str) -> dict:

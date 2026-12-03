@@ -14,6 +14,8 @@ from dataclasses import dataclass
 import httpx
 import requests
 
+import call_http
+
 from sarvam_client import ChatResult
 
 
@@ -87,18 +89,24 @@ class OpenAICompatClient:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        async with httpx.AsyncClient(timeout=self._config.timeout_seconds) as client:
+        async with call_http.client() as client:  # the call's warm connection (call_http.py)
             try:
                 async with client.stream(
-                    "POST", f"{self._config.base_url}/chat/completions", headers=self._headers(), json=body
+                    "POST", f"{self._config.base_url}/chat/completions", headers=self._headers(), json=body,
+                    timeout=self._config.timeout_seconds,
                 ) as resp:
                     resp.raise_for_status()
+                    done = False
                     async for line in resp.aiter_lines():
-                        if not line or not line.startswith("data: "):
+                        # After [DONE], keep reading to the end of the body instead of breaking:
+                        # an unfinished response makes httpx drop the connection, so the next
+                        # turn would pay for a new TCP + TLS handshake (measured ~0.1-0.4 s).
+                        if done or not line or not line.startswith("data: "):
                             continue
                         payload = line[len("data: ") :]
                         if payload == "[DONE]":
-                            break
+                            done = True
+                            continue
                         chunk = json.loads(payload)
                         choices = chunk.get("choices") or []
                         delta = choices[0].get("delta", {}).get("content") or "" if choices else ""

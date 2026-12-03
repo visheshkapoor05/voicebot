@@ -551,10 +551,9 @@ What changed, all in `/ws/pipeline-stream`:
   Weaknesses: it repeatedly writes "मैं ... कॉल किया है" (should be "मैंने") when
   asked who's calling, and without `GEMMA_SCRIPT_RULE` it wrote the customer's
   name partly in Thai letters on the opening turn (2/2 greetings; 0/11 with the
-  rule). Bursts hit 429 (retry-after 19s), so Gemini takes over the turn on a
-  429, a stall past `GEMMA_FIRST_TEXT_TIMEOUT_S` (default 2s), or an empty reply,
-  and the report names whichever model really answered. On that turn voice can
-  take ~3.5s. Both the forced stall and a real 429 were tested through the app.
+  rule). Bursts hit 429 (retry-after 19s). The automatic switch to Gemini on a 429,
+  a stall or an empty reply (`GEMMA_FIRST_TEXT_TIMEOUT_S`) was removed for now:
+  such a turn now shows an error.
 - **Fonada errors no longer end the call.** It accepts the socket even for a bad
   key and reports the problem in its first frame, which was being discarded. Any
   connection problem killed the whole call with no message, logged misleadingly

@@ -19,6 +19,8 @@ import wave
 from dataclasses import dataclass
 
 import httpx
+
+import call_http
 import requests
 
 from sarvam_client import ChatResult, SynthesizeResult  # reuse the same result shapes
@@ -124,10 +126,11 @@ class GeminiClient:
             body["systemInstruction"] = {"parts": [{"text": system_text}]}
 
         url = GEMINI_STREAM_URL_TEMPLATE.format(model=self._config.model)
-        async with httpx.AsyncClient(timeout=self._config.timeout_seconds) as client:
+        async with call_http.client() as client:  # the call's warm connection (call_http.py)
             try:
                 async with client.stream(
-                    "POST", url, headers={"x-goog-api-key": self._config.api_key}, json=body
+                    "POST", url, headers={"x-goog-api-key": self._config.api_key}, json=body,
+                    timeout=self._config.timeout_seconds,
                 ) as resp:
                     resp.raise_for_status()
                     async for line in resp.aiter_lines():

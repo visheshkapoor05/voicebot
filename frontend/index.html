@@ -151,8 +151,8 @@
           <label class="radio-option">
             <input type="radio" name="llm-provider" value="gemma4" />
             Gemma 4 31B (via Sarvam -- first sentence in ~265ms vs Gemini's
-            ~820ms, same LLM cost per turn, shorter replies; Gemini takes over
-            automatically if Sarvam rate-limits it or it stalls)
+            ~820ms, same LLM cost per turn, shorter replies; no automatic
+            fallback to another model for now)
           </label>
           <label class="radio-option">
             <input type="radio" name="llm-provider" value="groq_maverick" />

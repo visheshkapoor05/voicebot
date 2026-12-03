@@ -1,0 +1,7 @@
+node_modules/
+.next/
+
+# Local env / Vercel link (never commit)
+.env*
+!.env.example
+.vercel/

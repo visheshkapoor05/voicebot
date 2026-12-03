@@ -3,11 +3,12 @@
 #
 #   bash run.sh            full local test: set up Asterisk + firewall (sudo), print the phone-app
 #                          settings, start the server and open the page
-#   bash run.sh web        server only (no Asterisk, no sudo; HOST=0.0.0.0 to listen on the network)
+#   bash run.sh web        server only (no Asterisk setup, no sudo; HOST/PORT from .env)
 #                          what a deployed server / the systemd service runs
 #   bash run.sh setup      only create .venv and install requirements
 #
-# Safe to run again any time. Settings come from .env (copy .env.example to .env first).
+# Safe to run again any time. Settings come from .env (copy .env.example to .env first). The one server serves the web app, the API,
+# the WebSockets and the phone calls.
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="${1:-phone}"
@@ -26,15 +27,18 @@ fi
 [ "$MODE" = "setup" ] && { echo "Ready. Next: bash run.sh"; exit 0; }
 
 if [ ! -f "$HERE/.env" ]; then
-  echo "No .env yet. Create it:  cp .env.example .env   (then put your SARVAM_API_KEY and GEMINI_API_KEY in it)"; exit 1
+  echo "No .env here. Create it first:  cp .env.example .env   then put the API keys in it."
+  exit 1
 fi
-# Same PORT the app uses: shell value, else .env, else 8000
-PORT="${PORT:-$(sed -n 's/^PORT=//p' "$HERE/.env" | tail -1)}"; PORT="${PORT:-8000}"
+# PORT and HOST: shell value, else .env, else the default (8000, 127.0.0.1)
+env_val() { sed -n "s/^$1=//p" "$HERE/.env" | tail -1; }
+PORT="${PORT:-$(env_val PORT)}"; PORT="${PORT:-8000}"
+HOST="${HOST:-$(env_val HOST)}"; HOST="${HOST:-127.0.0.1}"
 export PORT
 
 if [ "$MODE" = "web" ]; then
   say "Starting the voicebot on port $PORT (no telephony setup)"
-  cd "$HERE/backend" && exec "$PY" -m uvicorn main:app --host "${HOST:-127.0.0.1}" --port "$PORT"
+  cd "$HERE/backend" && exec "$PY" -m uvicorn main:app --host "$HOST" --port "$PORT"
 fi
 
 # ---- Full local phone test
