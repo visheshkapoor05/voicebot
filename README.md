@@ -12,6 +12,11 @@ the API, the call WebSockets, and the phone bridge for outbound and incoming cal
 This whole folder is the project: clone it to a server and run it. Nothing else is needed: no database
 server, no cloud service besides the model APIs. Finished calls are kept in `data/` (SQLite + recordings).
 
+## Hear it
+
+**[Sample call (m4a)](https://github.com/visheshkapoor05/voicebot/raw/main/docs/sample-call.m4a)**: a test call with the bot
+(browser call, Hindi/Hinglish, recorded by the author). Click to play it in your browser or download it.
+
 ## Quick start
 
 ```bash
@@ -44,7 +49,7 @@ Python 3.10 or newer. `run.sh` is safe to run again at any time.
 │                          test page (/classic/), and the filler sounds and ambience WAVs they play
 ├── web/                   the web app (Next.js). web/out is the BUILT site the server serves at /;
 │                          web/ also has the sources (app/, components/, lib/)
-├── prompts/               example system prompt (bata-birthday-dhinchak-pooja.txt)
+├── prompts/               example system prompt (example-store-birthday.txt)
 ├── docs/                  everything written down (below)
 ├── deploy/
 │   ├── asterisk/          Asterisk setup scripts and config samples
@@ -139,4 +144,8 @@ Telephony needs Asterisk: `sudo asterisk -rx "pjsip show contacts"` lists the re
 ## Known limits
 
 The bot cannot hang up by itself yet (it waits for the caller), there is no hand-over to a human agent,
-and the Ozonetel SIP trunk is not configured yet. Details: [docs/voicebot-reference.md](docs/voicebot-reference.md#known-gaps--things-to-verify-yourself).
+and the carrier SIP trunk is not configured yet. Details: [docs/voicebot-reference.md](docs/voicebot-reference.md#known-gaps--things-to-verify-yourself).
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). A proof of concept for a REST-pipeline voicebot, not a production-hardened product: it has no built-in login (set `DEMO_PASSWORD` before exposing it) and phone calls need your own carrier and Asterisk setup.

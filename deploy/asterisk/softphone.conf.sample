@@ -67,7 +67,7 @@ exten => s,1,NoOp(voicebot phone call, uuid=${AUDIOSOCKET_UUID})
 ; with the carrier's number as the extension) is answered and bridged to the bot. The
 ; UserEvent tells the voicebot who is calling and which call the AudioSocket belongs to
 ; (it reads it over AMI: the AMI user needs "user" in its read= list). X-headers a carrier
-; sends (Ozonetel: X-UCID, X-CALLERNO, X-DID, X-ACCOUNT, X-UUI) are passed along when present.
+; sends (carrier: X-UCID, X-CALLERNO, X-DID, X-ACCOUNT, X-UUI) are passed along when present.
 [voicebot-in]
 exten => _X.,1,NoOp(incoming voicebot call to ${EXTEN} from ${CALLERID(num)})
  same => n,Answer()

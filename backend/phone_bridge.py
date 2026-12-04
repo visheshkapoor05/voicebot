@@ -586,7 +586,7 @@ class PhoneCallSession:
 INCOMING_PROFILE_FILE = os.path.join(HERE, "incoming_profile.json")
 CALL_LOG_DIR = os.path.join(HERE, "..", "call_logs")
 CALL_LOG_FILE = os.path.join(CALL_LOG_DIR, "incoming_calls.jsonl")
-DEFAULT_PROMPT_FILE = os.path.join(HERE, "..", "prompts", "bata-birthday-dhinchak-pooja.txt")
+DEFAULT_PROMPT_FILE = os.path.join(HERE, "..", "prompts", "example-store-birthday.txt")
 DEFAULT_PROFILE = {
     "llm_provider": "gemma4", "tts_provider": "sarvam", "stt_provider": "sarvam", "casual_speech": True,
     "numbers_in_english": False, "speculative_llm": False, "mic_gate": True, "natural_interrupt": True,
@@ -601,7 +601,7 @@ notes_writer = None  # set by main.py: (turns, llm_provider) -> notes dict (the 
 
 def load_profile() -> dict:
     """The bot's settings for incoming calls: what the page's "Use these settings for incoming
-    calls" button saved, on top of defaults (the Bata birthday prompt, Sarvam voice and STT)."""
+    calls" button saved, on top of defaults (the example birthday prompt, Sarvam voice and STT)."""
     prof = dict(DEFAULT_PROFILE)
     try:
         with open(INCOMING_PROFILE_FILE, encoding="utf-8") as f:

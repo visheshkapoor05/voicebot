@@ -667,12 +667,12 @@ steady), and the real page's Call button end to end. Not yet tried with a real p
 ### Incoming calls (someone calls the bot)
 
 The server also answers calls that arrive by themselves, which is how a SIP trunk from a carrier
-(Ozonetel) works. It starts listening when the server starts (turn off with `PHONE_ACCEPT_INCOMING=0`).
+(your carrier) works. It starts listening when the server starts (turn off with `PHONE_ACCEPT_INCOMING=0`).
 
 - **Try it:** `bash run.sh`, then dial **700** in the phone app. The bot answers; say "hello".
   (`setup_softphone.sh` adds the extension and the AMI `user` permission; it is safe to re-run.)
 - **What it says:** the prompt and options saved by the page's **"Use these settings for incoming
-  calls"** button (Phone call mode). Without a saved profile it uses `prompts/bata-birthday-dhinchak-pooja.txt`
+  calls"** button (Phone call mode). Without a saved profile it uses `prompts/example-store-birthday.txt`
   with Sarvam STT/TTS and Gemma 4. The profile file is `backend/incoming_profile.json`.
 - **Per-call details:** `{{name}}`, `{{callerno}}`, `{{did}}`, `{{ucid}}`, `{{account}}`, `{{uui}}`,
   `{{callername}}` in the prompt are replaced from the call. A carrier's `X-CALLERNO`, `X-UCID`, `X-DID`,
@@ -690,7 +690,7 @@ How it works: the dialplan context `[voicebot-in]` answers, sends the AMI a `Voi
 the caller's details, then opens AudioSocket to the voicebot, which matches the two by call ID.
 
 Tested with a scratch Asterisk 18 and a scripted caller (real Sarvam, Gemma, Bulbul): a call with
-Ozonetel-style headers (greeted by name from the UUI), a call with no headers and a silent caller,
+carrier-style headers (greeted by name from the UUI), a call with no headers and a silent caller,
 and a busy caller with callback booking (note: call back 18:00). Not yet tried with the iPhone dialling 700
 or with a real carrier.
 
@@ -822,7 +822,7 @@ sentence (`_has_speakable_text`), and nothing unspeakable is sent or counted.
 Asking the LLM for English number words does not work. With "Speak digits in
 english" in the prompt, Gemma wrote Hindi number words in 12 of 12 replies
 ("बीस प्रतिशत", "दो हजार छब्बीस"), and those slipped past the digit rules.
-`prompts/bata-birthday-dhinchak-pooja.txt` asks for digits instead, and Gemma wrote
+`prompts/example-store-birthday.txt` asks for digits instead, and Gemma wrote
 digits in 16 of 16 replies. The code then turns them into English (dates, %,
 phone numbers) or, once the caller asks for Hindi, passes them through
 untouched.
